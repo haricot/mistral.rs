@@ -1,0 +1,5 @@
+# S9C.3A.1C.3 — Typed HQQ & Bitsandbytes
+
+Producer stage. HQQ: 8 profiles / 1 image per architecture (U8 1/2/4/8 plane-major packing and I32 3-bit packing, two dequant input representations × three floating dtypes). The 3-bit pack reads U32 and writes I32, ten planes in bits 29..0. HQQ keeps a rounded floating subtraction before multiplication, not AFQ q*scale+bias. BNB: 9 profiles / 1 image per architecture, three fixed codebook families × three output dtypes. INT8 is a U8 codebook index, not signed INT8. NF4/FP4 preserve the original CUDA tree, high nibble first, scale indexed by output element; odd tails are masked. NF4/FP4 omit unused external codebook from the actual typed ABI. BNB replaces legacy CUB tile launcher with simple coalesced scalar/pair writes to avoid out-of-range scale reads by inactive tail threads. No performance claim. Cudaforge compiles, Python packages only.
+
+Runtime integration pending. Projected SM61 and SM80 increment +17 profiles/+2 images; SM61 master projection 4451/566 against unchanged limits 4096/512. No source closure, numerical or native qualification claim at this producer checkpoint.
