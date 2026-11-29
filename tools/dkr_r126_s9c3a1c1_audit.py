@@ -161,13 +161,22 @@ def self_test():
         else:raise AssertionError("invalid residual policy admitted")
     print(f"DKR_R126_S9C3A1C1_SELF_TEST=PASS negative_cases={len(bads)} records={len(rows)}")
 
-def audit(root):
-    prior=previous(root)
-    require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==51,
+def audit(root, quant_macros_closed=False):
+    prior=previous(root,quant_macros_closed=quant_macros_closed)
+    expected_review=49 if quant_macros_closed else 51
+    require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==expected_review,
             "prior source closure drift")
     r=inventory(root)
-    require(r["source_head"]==prior["source_head"] and r["review_candidates"]==51,"inventory drift")
+    require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     rows=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
+    if quant_macros_closed:
+        # Replay the historical policy against the exact two now-excluded rows;
+        # do not silently drop them or waive future provider evidence.
+        paths={Q+"afq/ffi.rs",Q+"mxfp8/cuda.rs"}
+        closed=[x for x in r["extern_inventory"] if x["path"] in paths and x["kind"]=="macro_block"]
+        require(len(closed)==2 and {x["path"] for x in closed}==paths and
+                all(x["classification"]=="module_cfg_excluded" for x in closed),"quant successor macro fences")
+        rows += [dict(x,classification="review_legacy_candidate") for x in closed]
     classified=classify(rows)
     macro_symbols=macro_inventory(root)
     native_paths=set(r["native_source_inventory"])
@@ -186,7 +195,7 @@ def audit(root):
         status="CLASSIFICATION_COMPLETE",records=classified,families=EXPECTED_FAMILIES,kinds=EXPECTED_KINDS,
         macro_symbol_candidates=macro_symbols,macro_candidate_count=sum(map(len,macro_symbols.values())),
         literal_records=len(RULES),expanded_candidate_estimate=len(RULES)+sum(map(len,macro_symbols.values())),
-        review_remaining=51,custom_records_remaining=49,vendor_records_pending_link=2,unknown_records=0,
+        review_remaining=expected_review,custom_records_remaining=expected_review-2,vendor_records_pending_link=2,unknown_records=0,
         profiles_added=0,images_added=0,projected_master_logical=prior["projected_master_logical"],
         projected_master_physical_upper=prior["projected_master_physical_upper"],active_limits=prior["active_limits"],
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],cargo_lock_dirty=r["cargo_lock_dirty"],

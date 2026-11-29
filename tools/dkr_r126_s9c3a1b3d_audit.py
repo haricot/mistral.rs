@@ -187,9 +187,10 @@ def self_test():
         else:raise AssertionError("invalid catalogue admitted")
     print(f"DKR_R126_S9C3A1B3D_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,qsa_read_closed=True)
-    require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==51,
+def audit(root, quant_macros_closed=False):
+    prior=previous(root,qsa_read_closed=True,quant_macros_closed=quant_macros_closed)
+    expected_review=49 if quant_macros_closed else 51
+    require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==expected_review,
             "QSA read residual closure")
     build=module(root/PKG/"build.py")
     source=(root/PKG/"qsa_read.cu").read_text()
@@ -222,7 +223,7 @@ def audit(root):
                    "blk<pages","valid[j] ? __expf","partial+uint64_t(rows)*splits*Q4_ATTN_HEAD_DIM"):
         require(marker in source,"QSA read kernel marker "+marker)
     return dict(schema="dkr.r126.s9c3a1b3d.source.v1",source_head=prior["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-                guarded=2,group_a_remaining=0,group_b_remaining=0,review_remaining=51,profiles_added=17,images_added=1,
+                guarded=2,group_a_remaining=0,group_b_remaining=0,review_remaining=expected_review,profiles_added=17,images_added=1,
                 plans=plans,oracle_cases=oracle(),projected_master_logical=prior["projected_master_logical"]+17,
                 projected_master_physical_upper=prior["projected_master_physical_upper"]+1,
                 active_limits=dict(logical=4096,physical=512),model_scope_fit_proven=False,

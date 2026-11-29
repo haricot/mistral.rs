@@ -102,13 +102,13 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
     let mut key=Key{family,op,dt,grid,block,bindings:[None;8],scalars:[None;8]};
     for (i,(storage,l,name,repr)) in inputs.iter().enumerate(){
         if !l.is_contiguous(){candle_core::bail!("typed quant noncontiguous storage")}
-        key.bindings[i]=Some(Binding{n:count(l.dims())?,d:element(storage.dtype())?,name,repr:*repr,access:Access::Read});
+        key.bindings[i]=Some(Binding{n:count(l.dims())?,d:element(storage.dtype())?,name:*name,repr:*repr,access:Access::Read});
     }
     for (i,o) in outputs.iter().enumerate(){key.bindings[inputs.len()+i]=Some(o.binding()?);}
     for (i,(name,_)) in scalars.iter().enumerate(){key.scalars[i]=Some(*name);}
     budget(&key.bindings)?;
     let mut ptrs=Vec::new();let mut guards=Vec::new();
-    for (storage,l,_,_) in inputs{
+    for (storage,l,name,_) in inputs{
         let n=count(l.dims())?;
         macro_rules! read{($ty:ty)=>{{
             let slice=storage.as_cuda_slice::<$ty>()?;
@@ -117,6 +117,9 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
             }
             let (base,g)=slice.device_ptr(&stream);
             let p=span(base,slice.len(),l.start_offset(),n,std::mem::size_of::<$ty>())?;
+            if family=="mxfp8"&&matches!(op,"vector4"|"vector8")&&*name=="weight"&&p%4!=0{
+                candle_core::bail!("MXFP8 vector weight pointer alignment")
+            }
             guards.push(g);p
         }}}
         ptrs.push(match storage.dtype(){

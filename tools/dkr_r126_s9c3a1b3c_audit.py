@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, qsa_read_closed=False):
+def audit(root, qsa_read_closed=False, quant_macros_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -266,7 +266,13 @@ def audit(root, qsa_read_closed=False):
     hits=check_guards(r["extern_inventory"],r["qualified_ffi_inventory"])
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
     require(not any(remaining_kind(x) is not None for x in remain),"group A residual")
-    expected_review=51 if qsa_read_closed else 53
+    require(not quant_macros_closed or qsa_read_closed,"quant successor requires QSA closure")
+    expected_review=49 if quant_macros_closed else (51 if qsa_read_closed else 53)
+    if quant_macros_closed:
+        paths={"mistralrs-quant/src/afq/ffi.rs","mistralrs-quant/src/mxfp8/cuda.rs"}
+        closed=[x for x in r["extern_inventory"] if x["path"] in paths and x["kind"]=="macro_block"]
+        require(len(closed)==2 and {x["path"] for x in closed}==paths and
+                all(x["classification"]=="module_cfg_excluded" for x in closed),"quant successor macro fences")
     expected_residual=set() if qsa_read_closed else RESIDUAL
     require(len(remain)==r["review_candidates"]==expected_review,"workspace residual partition")
     core=[x for x in remain if x["path"].startswith(CORE)]
