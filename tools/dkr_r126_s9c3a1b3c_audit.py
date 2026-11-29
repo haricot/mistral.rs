@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False):
+def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -269,7 +269,12 @@ def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed
     require(not quant_macros_closed or qsa_read_closed,"quant successor requires QSA closure")
     require(not hqq_bnb_closed or quant_macros_closed,"HQQ/BNB successor requires prior quant closure")
     require(not embedding_gather_closed or hqq_bnb_closed,"embedding successor requires HQQ/BNB closure")
-    expected_review=29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
+    require(not embedding_pack_closed or embedding_gather_closed,"embedding packing successor requires gather closure")
+    if embedding_pack_closed:
+        closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/embedding/packing.rs"]
+        require(len(closed)==1 and closed[0]["name"]=="mistralrs_pack_embedding_rows" and
+                closed[0]["classification"]=="module_cfg_excluded","embedding pack successor fence")
+    expected_review=28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
     if embedding_gather_closed:
         closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/embedding/cuda.rs"]
         require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and
