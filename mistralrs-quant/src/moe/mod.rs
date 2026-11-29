@@ -1,6 +1,8 @@
 //! MoE support that is independent of any specific quant scheme.
 
 pub mod cuda;
+#[cfg(feature = "dkr-static-closure-probe")]
+mod typed_cuda;
 #[cfg(has_fp8_mma_kernels)]
 pub(crate) mod grouped_fp8;
 #[cfg(not(feature = "dkr-reduce-norm"))]

@@ -1,11 +1,16 @@
 //! Plain-CUDA MoE ops (kernels in `kernels/moe/*.cu`): token alignment, fused GeLU-tanh + multiply, and cross-expert sum.
 
 use candle_core::cuda::cudarc::driver::{CudaSlice, DevicePtr};
-use candle_core::{CudaDevice, DType, Result, Storage, Tensor};
+use candle_core::{CudaDevice, Result, Tensor};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle_core::{DType, Storage};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use half::bf16;
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 mod ffi {
     use candle_core::cuda::cudarc::driver::sys::CUstream;
     use core::ffi::c_void;
@@ -63,6 +68,12 @@ mod ffi {
 }
 
 /// Applies HunYuan's official per-expert capacity rule to top-k routing weights.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub fn hunyuan_moe_apply_capacity_mask(topk_ids:&Tensor,topk_weights:&Tensor,num_experts:usize,top_k:usize)->Result<Tensor>{
+    super::typed_cuda::capacity(topk_ids,topk_weights,num_experts,top_k)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn hunyuan_moe_apply_capacity_mask(
     topk_ids: &Tensor,
     topk_weights: &Tensor,
@@ -160,6 +171,14 @@ pub fn moe_align_em(
 
 /// Aligns tokens into per-expert blocks. Returns (sorted_token_ids[EM], expert_ids[nblocks], num_tokens_post_pad[1], EM); topk_ids is a contiguous u32 slice of [num_tokens*topk] expert ids (< 2^31).
 #[allow(clippy::type_complexity)]
+#[cfg(feature = "dkr-static-closure-probe")]
+#[allow(clippy::type_complexity)]
+pub fn moe_align(topk_ids_u32:&impl DevicePtr<u32>,num_tokens:usize,num_experts:usize,topk:usize,block_size:i32,dev:&CudaDevice)
+    ->Result<(CudaSlice<i32>,CudaSlice<i32>,CudaSlice<i32>,usize)>{
+    super::typed_cuda::align(topk_ids_u32,num_tokens,num_experts,topk,block_size,dev)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn moe_align(
     topk_ids_u32: &impl DevicePtr<u32>,
     num_tokens: usize,
@@ -219,6 +238,12 @@ pub fn act_and_mul(input: &Tensor, d: usize, act: GatedAct, dev: &CudaDevice) ->
 }
 
 /// Fused SiLU(gate) * up: input [num_tokens, 2*d] -> [num_tokens, d] bf16.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub fn silu_and_mul(input:&Tensor,d:usize,dev:&CudaDevice)->Result<Tensor>{
+    super::typed_cuda::act(input,d,GatedAct::Silu,dev)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn silu_and_mul(input: &Tensor, d: usize, dev: &CudaDevice) -> Result<Tensor> {
     let (num_tokens, two_d) = input.dims2()?;
     if two_d != 2 * d {
@@ -255,6 +280,12 @@ pub fn silu_and_mul(input: &Tensor, d: usize, dev: &CudaDevice) -> Result<Tensor
 }
 
 /// Fused GeLU-tanh(gate) * up: input [num_tokens, 2*d] -> [num_tokens, d] bf16.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub fn gelu_tanh_and_mul(input:&Tensor,d:usize,dev:&CudaDevice)->Result<Tensor>{
+    super::typed_cuda::act(input,d,GatedAct::GeluTanh,dev)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn gelu_tanh_and_mul(input: &Tensor, d: usize, dev: &CudaDevice) -> Result<Tensor> {
     let (num_tokens, two_d) = input.dims2()?;
     if two_d != 2 * d {
@@ -290,6 +321,12 @@ pub fn gelu_tanh_and_mul(input: &Tensor, d: usize, dev: &CudaDevice) -> Result<T
     Ok(Tensor::from((Storage::Cuda(storage), (num_tokens, d))))
 }
 
+#[cfg(feature = "dkr-static-closure-probe")]
+pub fn moe_sum_bf16(input:&Tensor,num_tokens:usize,topk:usize,dev:&CudaDevice)->Result<Tensor>{
+    super::typed_cuda::sum(input,num_tokens,topk,dev)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn moe_sum_bf16(
     input: &Tensor,
     num_tokens: usize,
