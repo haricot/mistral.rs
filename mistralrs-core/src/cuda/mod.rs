@@ -22,7 +22,10 @@ pub(crate) mod input_pad_dynamic;
 pub(crate) mod ssm_dynamic;
 #[cfg(feature = "dkr-rounded-rope")]
 pub(crate) mod rounded_rope_dynamic;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+pub(crate) mod dflash_context;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "dflash_context_dynamic.rs"]
 pub(crate) mod dflash_context;
 #[cfg(feature = "cuda")]
 pub(crate) mod dynamic_conv;

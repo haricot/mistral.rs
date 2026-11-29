@@ -14,7 +14,7 @@ __device__ void pack(const T *input,const uint32_t *indices,T *out,
     if(i>=uint64_t(rows)*width)return;
     const uint32_t r=i/width,c=i%width;
     const uint64_t source=Gather?uint64_t(indices[r]):uint64_t(start)+r;
-    if(source<source_rows)out[uint64_t(r)*out_width+offset+c]=input[source*width+c];
+    out[uint64_t(r)*out_width+offset+c]=source<source_rows?input[source*width+c]:static_cast<T>(NAN);
 }
 template<class T> __device__ __forceinline__ T cast(float x){return static_cast<T>(x);}
 template<> __device__ __forceinline__ __half cast<__half>(float x){return __float2half_rn(x);}
