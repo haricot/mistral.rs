@@ -201,7 +201,7 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
-                
+
                     }
                 }
 
@@ -294,7 +294,7 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
-                
+
                     }
                 }
 
@@ -396,7 +396,7 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     Ok(Tensor::from((storage, output_shape)))
-                
+
                     }
                 } else {
                     // CPU fallback
@@ -480,7 +480,7 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
-                
+
                     }
                 }
 
@@ -561,7 +561,7 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     Ok(Tensor::from((storage, output_shape)))
-                
+
                     }
                 } else {
                     // CPU fallback

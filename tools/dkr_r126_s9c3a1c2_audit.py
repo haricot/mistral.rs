@@ -192,10 +192,11 @@ def self_test():
             else:raise AssertionError("invalid profile admitted")
     print(f"DKR_R126_S9C3A1C2_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,quant_macros_closed=True)
-    require(prior["review_remaining"]==49 and prior["custom_records_remaining"]==47,"residual closure partition")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==49,"source inventory drift")
+def audit(root,hqq_bnb_closed=False):
+    prior=previous(root,quant_macros_closed=True,hqq_bnb_closed=hqq_bnb_closed)
+    expected_review=30 if hqq_bnb_closed else 49
+    require(prior["review_remaining"]==expected_review and prior["custom_records_remaining"]==expected_review-2,"residual closure partition")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"source inventory drift")
     macro=macro_inventory(root)
     afq_refs=[x for x in r["qualified_ffi_inventory"] if x["name"].startswith("afq_") and x["module"]=="ffi" and x["scope"]=="library_source"]
     expected_refs={n for n in macro["afq"] if not n.startswith("afq_qmm_")}
@@ -236,7 +237,7 @@ def audit(root):
     require('AFQ non-transposed matmul requires separate typed signature' in ar and
             'MXFP8 routed signature not admitted by typed catalogue' in (root/Q/"mxfp8/mod.rs").read_text(),"explicit unsupported routes")
     return dict(schema="dkr.r126.s9c3a1c2.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_macro_blocks=2,guarded_afq_refs=117,historical_symbols=156,review_remaining=49,custom_remaining=47,
+        guarded_macro_blocks=2,guarded_afq_refs=117,historical_symbols=156,review_remaining=expected_review,custom_remaining=expected_review-2,
         vendor_pending_link=2,profiles_added_sm61=33,profiles_added_sm80=35,images_added=2,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+33,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+2,active_limits=prior["active_limits"],
