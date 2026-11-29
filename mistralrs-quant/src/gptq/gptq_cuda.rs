@@ -14,37 +14,36 @@ use candle_core::{
     cuda::cudarc::{cublas::{result::hgemm, sys::cublasOperation_t}, driver::CudaSlice},
     WrapErr,
 };
-use candle_core::{
-    cuda::{
-        cudarc::driver::DevicePtr,
-        CudaStorageSlice,
-    },
-    Context, CudaStorage, DType, Device, Result, Shape, Storage, Tensor, D,
-};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle_core::{cuda::{cudarc::driver::DevicePtr,CudaStorageSlice},CudaStorage,Storage};
+use candle_core::{Context, DType, Device, Result, Shape, Tensor, D};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use half::f16;
 
 use crate::{
     gptq::marlin_backend::{marlin_matmul, marlin_weight_repack},
     has_missing_required_tensors, make_dummy_or_error,
-    utils::get_cuda_device,
     IsqType, QuantMethod, QuantMethodConfig, QuantizeOntoGuard, QuantizedConfig, QuantizedSerde,
     ShardedVarBuilder,
 };
 
-use super::{
-    ffi::{gemm_half_q_half_alt, gemm_half_q_half_cuda_part},
-    marlin_ffi::HAVE_MARLIN_KERNELS,
-};
+use super::marlin_ffi::HAVE_MARLIN_KERNELS;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use super::ffi::{gemm_half_q_half_alt, gemm_half_q_half_cuda_part};
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::ffi::{reconstruct_exllama, reconstruct_gptq};
 #[cfg(feature = "dkr-static-closure-probe")]
 use super::reconstruct_dynamic::{self, ReconstructionIndex};
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use crate::utils::get_cuda_device;
+
 const MARLIN_BITS: usize = 4;
 const MAX_Q_GEMM_ROWS_8BIT: i32 = 24;
 const MAX_Q_GEMM_ROWS: i32 = 50;
 const MAX_ALT_GEMM_ROWS: i32 = 8;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 const BLOCK_M_SIZE_MAX: i32 = 8;
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -90,6 +89,30 @@ pub struct GptqLayer {
 impl GptqLayer {
     // https://github.com/vllm-project/vllm/blob/966fe72141e8365721840b7ababfb78601c23ead/csrc/quantization/gptq/q_gemm.cu#L1490
     // https://github.com/vllm-project/vllm/blob/966fe72141e8365721840b7ababfb78601c23ead/csrc/quantization/gptq/q_gemm.cu#L1823
+    #[cfg(feature = "dkr-static-closure-probe")]
+    fn gptq_gemm(
+        &self,
+        a: Tensor,
+        _g_idx: &Tensor,
+        qzeros: &Tensor,
+        _groups: i32,
+        use_exllama: bool,
+    ) -> Result<Tensor> {
+        let (m,k)=a.dims2()?;
+        let index=self.reconstruct_index.as_ref().ok_or_else(||
+            candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
+        crate::typed_quant_launch::check(&a,self.q_weight.device(),DType::F16,&[m,k])?;
+        let reconstruct=if use_exllama{
+            m>if self.bits==8{MAX_Q_GEMM_ROWS_8BIT as usize}else{MAX_Q_GEMM_ROWS as usize}
+        }else{self.bits<4||m>MAX_ALT_GEMM_ROWS as usize};
+        if reconstruct{
+            let dense = reconstruct_dynamic::reconstruct(&self.q_weight,qzeros,&self.scales,index,self.bits)?;
+            return a.matmul(&dense);
+        }
+        reconstruct_dynamic::direct_gemm(&a,&self.q_weight,qzeros,&self.scales,index,self.bits,use_exllama)
+    }
+
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     fn gptq_gemm(
         &self,
         a: Tensor,
@@ -103,25 +126,6 @@ impl GptqLayer {
                 "Expected `a` to be contiguous, got strides {:?}",
                 a.layout().stride()
             )
-        }
-
-        // Select the reconstruction route before taking any legacy raw-pointer guards.
-        #[cfg(feature = "dkr-static-closure-probe")]
-        {
-            let m = a.dim(0)?;
-            let reconstruct = if use_exllama {
-                m > if self.bits == 8 { MAX_Q_GEMM_ROWS_8BIT as usize } else { MAX_Q_GEMM_ROWS as usize }
-            } else {
-                self.bits < 4 || m > MAX_ALT_GEMM_ROWS as usize
-            };
-            if reconstruct {
-                let index = self.reconstruct_index.as_ref().ok_or_else(||
-                    candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
-                crate::typed_quant_launch::check(&a,self.q_weight.device(),DType::F16,&[m,a.dim(1)?])?;
-                let dense = reconstruct_dynamic::reconstruct(&self.q_weight,qzeros,&self.scales,index,self.bits)?;
-                // Dense [K,N] output stays on the Candle stream through its normal matmul.
-                return a.matmul(&dense);
-            }
         }
 
         let dev = get_cuda_device(&a)?;
@@ -209,9 +213,6 @@ impl GptqLayer {
         };
 
         if use_reconstruct {
-            #[cfg(feature = "dkr-static-closure-probe")]
-            candle_core::bail!("strict GPTQ reconstruction must use typed dispatch");
-            #[cfg(not(feature = "dkr-static-closure-probe"))]
             {
             let len = (self.q_weight.dims()[0] * 32 / self.bits as usize) * self.q_weight.dims()[1];
             let temp_dq_ptr = get_tmp_dq_buffer(len).expect("Temporary dequantization buffer not found");

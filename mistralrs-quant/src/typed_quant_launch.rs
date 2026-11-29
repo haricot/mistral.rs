@@ -49,6 +49,7 @@ pub(super) struct Output{pub name:&'static str,pub dtype:DType,pub n:usize,pub r
 impl Output{
     pub fn new(name:&'static str,dtype:DType,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype,n,repr,zero:false}}
     pub fn zero_u32(name:&'static str,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype:DType::U32,n,repr,zero:true}}
+    pub fn zero_f16(name:&'static str,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype:DType::F16,n,repr,zero:true}}
     fn binding(&self)->Result<Binding>{Ok(Binding{n:self.n,d:element(self.dtype)?,name:self.name,repr:self.repr,
         access:if self.zero{Access::ReadWrite}else{Access::Write}})}
 }
@@ -127,6 +128,14 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
             if family=="mxfp8"&&matches!(op,"vector4"|"vector8")&&*name=="weight"&&p%4!=0{
                 candle_core::bail!("MXFP8 vector weight pointer alignment")
             }
+            // Direct GPTQ GEMM retains the vectorized legacy loads. Validate
+            // the effective address, not just the allocation base.
+            if family=="gptq_gemm"{
+                let alignment=if op.starts_with("exllama")&&*name=="weight"{16}
+                    else if op.starts_with("exllama")&&*name=="scales"{4}
+                    else if op.starts_with("gptq")&&*name=="activation"{4}else{1};
+                if p%alignment!=0{candle_core::bail!("GPTQ GEMM vector pointer alignment")}
+            }
             guards.push(g);p
         }}}
         ptrs.push(match storage.dtype(){
@@ -139,8 +148,10 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
     for o in outputs{
         let n=o.n;
         macro_rules! alloc{($ty:ty)=>{CudaStorage::wrap_cuda_slice(unsafe{dev.alloc::<$ty>(n)}?,dev.clone())}}
+        if o.zero&&!matches!(o.dtype,DType::U32|DType::F16){candle_core::bail!("typed quant unsupported zero output dtype")}
         result.push(match o.dtype{
             DType::U32 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<u32>(n)?,dev.clone()),
+            DType::F16 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<half::f16>(n)?,dev.clone()),
             DType::I32=>alloc!(i32),DType::U32=>alloc!(u32),DType::U8=>alloc!(u8),DType::F8E4M3=>alloc!(float8::F8E4M3),
             DType::F32=>alloc!(f32),DType::F16=>alloc!(half::f16),DType::BF16=>alloc!(half::bf16),
             _=>candle_core::bail!("typed quant unsupported output"),

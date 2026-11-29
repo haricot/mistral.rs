@@ -847,7 +847,7 @@ extern "C" __global__ void dkr_gptq_gemm_gptq8_f16(const half *activation,const 
 
 
 extern "C" __global__ void dkr_gptq_gemm_exllama2_f16(const half *activation,const int32_t *weight,const int32_t *zeros,const half *scales,const int32_t *index,half *output,uint32_t m,uint32_t n,uint32_t k,uint32_t groups) {
-  __shared__ half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
+  __shared__ __align__(4) half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
   const int remaining=int(m)-int(blockIdx.y)*BLOCK_M_SIZE_MAX;
   const int count=min(BLOCK_M_SIZE_MAX,remaining);
   // CTA-uniform dispatch, with every historical M_COUNT specialization.
@@ -865,7 +865,7 @@ extern "C" __global__ void dkr_gptq_gemm_exllama2_f16(const half *activation,con
 }
 
 extern "C" __global__ void dkr_gptq_gemm_exllama3_f16(const half *activation,const int32_t *weight,const int32_t *zeros,const half *scales,const int32_t *index,half *output,uint32_t m,uint32_t n,uint32_t k,uint32_t groups) {
-  __shared__ half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
+  __shared__ __align__(4) half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
   const int remaining=int(m)-int(blockIdx.y)*BLOCK_M_SIZE_MAX;
   const int count=min(BLOCK_M_SIZE_MAX,remaining);
   // CTA-uniform dispatch, with every historical M_COUNT specialization.
@@ -883,7 +883,7 @@ extern "C" __global__ void dkr_gptq_gemm_exllama3_f16(const half *activation,con
 }
 
 extern "C" __global__ void dkr_gptq_gemm_exllama4_f16(const half *activation,const int32_t *weight,const int32_t *zeros,const half *scales,const int32_t *index,half *output,uint32_t m,uint32_t n,uint32_t k,uint32_t groups) {
-  __shared__ half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
+  __shared__ __align__(4) half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
   const int remaining=int(m)-int(blockIdx.y)*BLOCK_M_SIZE_MAX;
   const int count=min(BLOCK_M_SIZE_MAX,remaining);
   // CTA-uniform dispatch, with every historical M_COUNT specialization.
@@ -901,7 +901,7 @@ extern "C" __global__ void dkr_gptq_gemm_exllama4_f16(const half *activation,con
 }
 
 extern "C" __global__ void dkr_gptq_gemm_exllama8_f16(const half *activation,const int32_t *weight,const int32_t *zeros,const half *scales,const int32_t *index,half *output,uint32_t m,uint32_t n,uint32_t k,uint32_t groups) {
-  __shared__ half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
+  __shared__ __align__(4) half block_a[BLOCK_M_SIZE_MAX][BLOCK_KN_SIZE];
   const int remaining=int(m)-int(blockIdx.y)*BLOCK_M_SIZE_MAX;
   const int count=min(BLOCK_M_SIZE_MAX,remaining);
   // CTA-uniform dispatch, with every historical M_COUNT specialization.

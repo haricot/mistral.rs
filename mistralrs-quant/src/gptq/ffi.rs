@@ -28,6 +28,7 @@ extern "C" {
         bit: i32,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn gemm_half_q_half_cuda_part(
         a: *const f16,
         b_q_weight: *const u32,
@@ -43,6 +44,7 @@ extern "C" {
         bit: i32,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn gemm_half_q_half_alt(
         a: *const f16,
         b_q_weight: *const u32,
