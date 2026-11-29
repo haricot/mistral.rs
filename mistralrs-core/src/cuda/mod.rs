@@ -38,7 +38,10 @@ pub mod gdn;
     any(test, feature = "dkr-static-closure-probe", all(feature = "flash-attn", target_family = "unix"))
 ))]
 pub mod graph;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+pub(crate) mod hyper_connection;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "hyper_connection_dynamic.rs"]
 pub(crate) mod hyper_connection;
 #[cfg(feature = "cuda")]
 pub(crate) mod indexed_copy;
