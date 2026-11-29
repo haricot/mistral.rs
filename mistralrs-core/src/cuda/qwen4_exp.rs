@@ -331,13 +331,17 @@ impl TokenLayout {
             if n_tokens > i32::MAX as usize || seqs.len() > i32::MAX as usize || seqs.len()!=kv_lens.len(){
                 candle_core::bail!("Qwen4 token layout exceeds typed bounds")
             }
-            let mut occupied=vec![false;n_tokens];
+            let mut spans=Vec::with_capacity(seqs.len());
             for (&(start,len),&kv) in seqs.iter().zip(kv_lens){
                 let end=start.checked_add(len).ok_or_else(||candle_core::Error::msg("Qwen4 token span overflow"))?;
-                if end>n_tokens||kv<len||kv>i32::MAX as usize||occupied[start..end].iter().any(|&v|v){
-                    candle_core::bail!("Qwen4 invalid or overlapping token spans")
+                if end>n_tokens||kv<len||kv>i32::MAX as usize{
+                    candle_core::bail!("Qwen4 invalid token span")
                 }
-                occupied[start..end].fill(true);
+                if len!=0{spans.push((start,end));}
+            }
+            spans.sort_unstable();
+            if spans.windows(2).any(|w|w[0].1>w[1].0){
+                candle_core::bail!("Qwen4 overlapping token spans")
             }
         }
         let mut tok_seq = vec![-1i32; n_tokens];
