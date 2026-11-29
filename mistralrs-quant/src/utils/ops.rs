@@ -92,7 +92,12 @@ impl CustomOp1 for Leftshift {
         }
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self, s1: &CudaStorage, l1: &Layout) -> Result<(CudaStorage, Shape)> {
+        super::typed_elementwise::leftshift(s1,l1,self.0)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(&self, s1: &CudaStorage, l1: &Layout) -> Result<(CudaStorage, Shape)> {
         if !l1.is_contiguous() {
             candle_core::bail!("Input tensor s1 must be contiguous");
@@ -361,7 +366,18 @@ impl CustomOp2 for BitWise {
         }
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self, s1: &CudaStorage, l1: &Layout, s2: &CudaStorage, l2: &Layout) -> Result<(CudaStorage, Shape)> {
+        use super::typed_elementwise::Op;
+        let op=match self.op {
+            BitWiseBinaryOpEnum::And=>Op::And,
+            BitWiseBinaryOpEnum::Or=>Op::Or,
+            BitWiseBinaryOpEnum::Xor=>Op::Xor,
+        };
+        super::typed_elementwise::binary(s1,l1,s2,l2,op)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         s1: &CudaStorage,
@@ -3361,7 +3377,12 @@ impl CustomOp1 for Softcap {
         Ok((CpuStorage::F32(result), out_shape))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self, s1: &CudaStorage, l1: &Layout) -> Result<(CudaStorage, Shape)> {
+        super::typed_elementwise::softcap(s1,l1,self.0)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(&self, s1: &CudaStorage, l1: &Layout) -> Result<(CudaStorage, Shape)> {
         let device = s1.device();
         let n_elements = l1.shape().elem_count();

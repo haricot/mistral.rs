@@ -1,3 +1,5 @@
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod typed_elementwise;
 #[cfg(feature = "cuda")]
 mod cuda_read;
 #[cfg(all(test, feature = "cuda"))]

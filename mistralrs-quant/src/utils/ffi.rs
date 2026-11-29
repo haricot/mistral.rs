@@ -95,72 +95,84 @@ extern "C" {
         stream: CUstream,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_and_u8(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_and_u32(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_and_i64(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_and_i32(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_or_u8(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_or_u32(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_or_i64(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_or_i32(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_xor_u8(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_xor_u32(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_xor_i64(
         d_in1: *const c_void,
         d_in2: *const c_void,
         d_out: *mut c_void,
         N: u32,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn bitwise_xor_i32(
         d_in1: *const c_void,
         d_in2: *const c_void,
@@ -168,9 +180,13 @@ extern "C" {
         N: u32,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn leftshift_u8(d_in1: *const c_void, d_out: *mut c_void, N: u32, k: i32);
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn leftshift_u32(d_in1: *const c_void, d_out: *mut c_void, N: u32, k: i32);
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn leftshift_i64(d_in1: *const c_void, d_out: *mut c_void, N: u32, k: i32);
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn leftshift_i32(d_in1: *const c_void, d_out: *mut c_void, N: u32, k: i32);
 
     // Fused GPT-OSS SwiGLU kernel
@@ -354,6 +370,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn softcap_f32(
         input: *const c_void,
         output: *mut c_void,
@@ -361,6 +378,7 @@ extern "C" {
         cap: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn softcap_f16_to_f32(
         input: *const c_void,
         output: *mut c_void,
@@ -368,6 +386,7 @@ extern "C" {
         cap: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn softcap_bf16_to_f32(
         input: *const c_void,
         output: *mut c_void,

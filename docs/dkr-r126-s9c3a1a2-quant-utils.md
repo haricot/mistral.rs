@@ -1,0 +1,7 @@
+# S9C.3A.1A.2 — Typed Bitwise, Leftshift & Softcap
+
+19 profiles in 1 exact-CC shard, 4 arguments each. Cudaforge produces the PTX, then the existing paired CUBIN path. Python stages/validates only. No fast_math. Integer bitwise and shift support U8/U32/I32/I64, preserve the dtype and use unsigned bit representations for shifts (reject shift >= width before launch). I16 was not supported in historical CUDA dispatch and is not admitted by this package. Softcap preserves F32 output for F32/F16/BF16 inputs; BF16 reads raw 16-bit representation and expands it to F32 without architecture-specific instructions. Formula tanhf(x/cap)*cap, finite positive cap. No CPU fallback or static fallback. Non-strict paths unchanged.
+
+Rust adapters use exact typed profile, argument and geometry checks, bounded device-aware prevalidated plan cache, checked contiguous views and storage spans, matching context/stream, immutable input and mutable fresh output guards. Empty tensors use zero-length allocation and no kernel launch. CPU-only reference tests and ignored CUDA parity test are staged; no compiler or GPU tests performed in this phase.
+
+19 legacy declarations fenced; expected global 107 review candidates, group A 37. The six previously explicit unsupported blockwise FP8 records remain functional gaps. Master projection 4287 logical / 553 physical; active limits 4096/512 unchanged. Actual active scope not proven.
