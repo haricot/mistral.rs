@@ -337,8 +337,10 @@ pub(super) struct PleLayer {
     #[cfg(feature = "cuda")]
     pub(super) allow_resident_table: bool,
     hash: PleHash,
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     hash_ffi: crate::cuda::qwen4_exp::Q4PleHashParams,
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    hash_ffi: crate::cuda::qwen4_exp::PleHashDeviceParams,
     key_proj: Arc<dyn QuantMethod>,
     value_proj: Arc<dyn QuantMethod>,
     norm_key: Tensor,
@@ -380,8 +382,10 @@ impl PleLayer {
             .squeeze(1)?
             .contiguous()?;
         Ok(Self {
-            #[cfg(feature = "cuda")]
+            #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
             hash_ffi: hash.ffi()?,
+            #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+            hash_ffi: crate::cuda::qwen4_exp::PleHashDeviceParams::new(&hash.ffi()?,&device)?,
             table,
             #[cfg(feature = "cuda")]
             table_resource_id,

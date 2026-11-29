@@ -51,6 +51,7 @@ mod ffi {
     use core::ffi::c_void;
 
     extern "C" {
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_ple_hash(
             tokens: *const u32,
             layout: Q4Tokens,
@@ -61,6 +62,7 @@ mod ffi {
             rows_out: *mut i64,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_ple_hist_update(
             tokens: *const u32,
             layout: Q4Tokens,
@@ -98,6 +100,7 @@ mod ffi {
             dtype: i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_ple_conv(
             normed: *const c_void,
             gated: *const c_void,
@@ -323,6 +326,20 @@ impl TokenLayout {
         n_tokens: usize,
         device: &Device,
     ) -> Result<Self> {
+        #[cfg(feature = "dkr-static-closure-probe")]
+        {
+            if n_tokens > i32::MAX as usize || seqs.len() > i32::MAX as usize || seqs.len()!=kv_lens.len(){
+                candle_core::bail!("Qwen4 token layout exceeds typed bounds")
+            }
+            let mut occupied=vec![false;n_tokens];
+            for (&(start,len),&kv) in seqs.iter().zip(kv_lens){
+                let end=start.checked_add(len).ok_or_else(||candle_core::Error::msg("Qwen4 token span overflow"))?;
+                if end>n_tokens||kv<len||kv>i32::MAX as usize||occupied[start..end].iter().any(|&v|v){
+                    candle_core::bail!("Qwen4 invalid or overlapping token spans")
+                }
+                occupied[start..end].fill(true);
+            }
+        }
         let mut tok_seq = vec![-1i32; n_tokens];
         let mut tok_local = vec![0i32; n_tokens];
         for (seq, &(start, len)) in seqs.iter().enumerate() {
@@ -383,6 +400,15 @@ impl PagedView<'_> {
 }
 
 /// `[tokens, heads]` table rows from each token's n-gram context; also advances `hist_pool`.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) use super::qwen4_ple_state_dynamic::PleHashDeviceParams;
+
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn ple_hash(tokens:&Tensor,layout:&TokenLayout,hist_pool:&Tensor,slots:&Tensor,params:&PleHashDeviceParams)->Result<Tensor>{
+    super::qwen4_ple_state_dynamic::hash(tokens,layout,hist_pool,slots,params)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn ple_hash(
     tokens: &Tensor,
     layout: &TokenLayout,
@@ -490,6 +516,12 @@ pub(crate) struct PleConvArgs<'a> {
 }
 
 /// `residual + gated + silu(conv(normed))`, advancing the pooled conv state in place.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn ple_conv(args:PleConvArgs<'_>)->Result<Tensor>{
+    super::qwen4_ple_state_dynamic::conv(args)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn ple_conv(args: PleConvArgs<'_>) -> Result<Tensor> {
     let normed = args.normed.contiguous()?;
     let gated = args.gated.contiguous()?;
