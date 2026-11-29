@@ -222,7 +222,7 @@ mod tests {
     #[ignore = "requires CUDA"]
     fn packed_taps_match_cuda_reference() -> Result<()> {
         let device = Device::new_cuda(0)?;
-        for indices in [vec![2u32, 3, 4], vec![4u32, 1, 5]] {
+        for indices in [vec![2u32, 3, 4], vec![4u32, 1, 5], vec![1u32, 1, 1]] {
             let first = Tensor::arange(0f32, 48f32, &device)?
                 .reshape((2, 3, 8))?
                 .to_dtype(DType::BF16)?;
