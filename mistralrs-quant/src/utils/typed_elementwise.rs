@@ -54,11 +54,12 @@ fn shift_value(dt: ElementType, shift: usize) -> Result<u32> {
     u32::try_from(shift).map_err(err)
 }
 
-fn count(shape: &Shape, dt: ElementType, output: ElementType) -> Result<u32> {
+fn count(shape: &Shape, dt: ElementType, output: ElementType, binary: bool) -> Result<u32> {
     let n=shape.dims().iter().try_fold(1usize,|n,&d|n.checked_mul(d))
         .ok_or_else(||err("quant-utils shape overflow"))?;
-    if [dt,output].into_iter().any(|d|n.checked_mul(d.size_bytes()).is_none_or(|b|b>MAX_TENSOR_BYTES)) {
-        candle_core::bail!("quant-utils tensor exceeds typed ABI budget");
+    let bytes_per_element=dt.size_bytes()*(if binary{2}else{1})+output.size_bytes();
+    if n.checked_mul(bytes_per_element).is_none_or(|b|b>MAX_TENSOR_BYTES) {
+        candle_core::bail!("quant-utils aggregate tensor exceeds typed ABI budget");
     }
     u32::try_from(n).map_err(err)
 }
@@ -148,7 +149,7 @@ fn execute(input:&CudaStorage,layout:&Layout,rhs:Option<(&CudaStorage,&Layout)>,
             candle_core::bail!("quant-utils binary operands must match shape, dtype, context and stream");
         }
     }
-    let n=count(layout.shape(),dt,out_dt)?;
+    let n=count(layout.shape(),dt,out_dt,op.binary())?;
     let shape=layout.shape().clone();
     let key=Key{op,dt,tag,n};
     stream.context().bind_to_thread().map_err(err)?;
@@ -248,8 +249,11 @@ mod tests{
         assert!(span(256,3,4,6,4).is_err());
         assert!(span(u64::MAX-3,1,1,2,4).is_err());
         assert!(span(257,0,1,1,4).is_err());
-        assert_eq!(count(&Shape::from_dims(&[0,3]),ElementType::I64,ElementType::I64).unwrap(),0);
-        assert!(count(&Shape::from_dims(&[MAX_TENSOR_BYTES]),ElementType::I32,ElementType::I32).is_err());
+        assert_eq!(count(&Shape::from_dims(&[0,3]),ElementType::I64,ElementType::I64,false).unwrap(),0);
+        assert!(count(&Shape::from_dims(&[MAX_TENSOR_BYTES]),ElementType::I32,ElementType::I32,false).is_err());
+        let boundary=MAX_TENSOR_BYTES/12;
+        assert!(count(&Shape::from_dims(&[boundary]),ElementType::I32,ElementType::I32,true).is_ok());
+        assert!(count(&Shape::from_dims(&[boundary+1]),ElementType::I32,ElementType::I32,true).is_err());
         assert_eq!(requirement(Op::And,"i32").operation,"quant.utils.and.i32.v1");
     }
 
