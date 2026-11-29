@@ -202,6 +202,12 @@ pub(super) fn try_gather(
     if !enabled() {
         return Ok(None);
     }
+    #[cfg(feature = "dkr-static-closure-probe")]
+    if x.device().is_cuda() {
+        if let RoutedCodec::Afq { bits, group } = weights.codec {
+            return crate::afq::dynamic::routed(x,ids,weights,bits,group).map(Some);
+        }
+    }
     dispatch(x, ids, weights)
 }
 

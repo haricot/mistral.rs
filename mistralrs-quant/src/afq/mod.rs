@@ -13,8 +13,10 @@ use crate::{
 mod group;
 pub mod ops;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 pub(crate) mod ffi;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+pub(crate) mod dynamic;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

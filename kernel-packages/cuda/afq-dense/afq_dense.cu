@@ -595,6 +595,64 @@ afq_qmm_kernel(const T *__restrict__ x, const uint32_t *__restrict__ w_q,
 // ============================================================================
 
 
+// Historical CPU quantization for 3/6 bit: preserve constant-group scale
+// and contiguous little-endian bitstream. Each group starts at a word boundary.
+template<typename T,int bits,int group_size>
+__device__ void afq_quantize_cross_word(const T *input,uint32_t *weight,T *scales,T *biases,int rows,int cols){
+    const uint64_t warp=(uint64_t(blockIdx.x)*blockDim.x+threadIdx.x)/32;
+    const int lane=threadIdx.x&31,groups=cols/group_size;
+    if(warp>=uint64_t(rows)*groups)return;
+    const uint64_t row=warp/groups;
+    const int start=int(warp%groups)*group_size;
+    const T *x=input+row*cols;
+    float lo=FLT_MAX,hi=-FLT_MAX;
+    for(int i=lane;i<group_size;i+=32){float v=static_cast<float>(x[start+i]);lo=fminf(lo,v);hi=fmaxf(hi,v);}
+    lo=__shfl_sync(0xffffffffu,warp_reduce_min(lo),0);
+    hi=__shfl_sync(0xffffffffu,warp_reduce_max(hi),0);
+    constexpr uint32_t mask=(1u<<bits)-1;
+    const float range=hi-lo;
+    const float scale=fabsf(range)<1e-12f?1.0f:range/float(mask);
+    if(lane==0){scales[warp]=static_cast<T>(scale);biases[warp]=static_cast<T>(lo);}
+    uint32_t *dst=weight+row*(uint64_t(cols)*bits/32);
+    for(int i=lane;i<group_size;i+=32){
+        const int col=start+i;
+        const float qf=roundf((static_cast<float>(x[col])-lo)/scale);
+        const uint32_t v=uint32_t(min(max(int(qf),0),int(mask)));
+        const uint64_t offset=uint64_t(col)*bits;
+        const unsigned shift=offset%32;
+        atomicOr(dst+offset/32,v<<shift);
+        if(shift+bits>32)atomicOr(dst+offset/32+1,v>>(32-shift));
+    }
+}
+
+// One warp per routed output, same fused affine F32 accumulation as QMV.
+template<typename T,int bits,int group_size>
+__device__ void afq_routed(const T *input,const uint32_t *weight,const T *scales,const T *biases,
+    const uint32_t *ids,T *output,uint32_t tokens,uint32_t topk,uint32_t input_routes,
+    uint32_t experts,uint32_t n,uint32_t k){
+    const uint64_t warp=(uint64_t(blockIdx.x)*blockDim.x+threadIdx.x)/32;
+    const unsigned lane=threadIdx.x&31;
+    if(warp>=uint64_t(tokens)*topk*n)return;
+    const uint64_t route=warp/n,token=route/topk,slot=route%topk;
+    const uint32_t expert=ids[route],column=warp%n;
+    if(expert>=experts){if(lane==0)output[warp]=static_cast<T>(0.0f);return;}
+    const uint64_t wrow=uint64_t(expert)*n+column;
+    const uint32_t *w=weight+wrow*(uint64_t(k)*bits/32);
+    const T *s=scales+wrow*(k/group_size),*b=biases+wrow*(k/group_size);
+    const T *x=input+(token*input_routes+(input_routes==1?0:slot))*k;
+    float acc=0;
+    for(uint32_t d=lane;d<k;d+=32){
+        uint32_t code;
+        if constexpr(bits==3)code=extract_3bit(reinterpret_cast<const uint8_t*>(w),d);
+        else if constexpr(bits==6)code=extract_6bit(reinterpret_cast<const uint8_t*>(w),d);
+        else code=extract_bits<bits>(w[d/(32/bits)],d%(32/bits));
+        const float value=float(code)*static_cast<float>(s[d/group_size])+static_cast<float>(b[d/group_size]);
+        acc=fmaf(static_cast<float>(x[d]),value,acc);
+    }
+    acc=warp_reduce_sum(acc);
+    if(lane==0)output[warp]=static_cast<T>(acc);
+}
+
 extern "C" __global__ void dkr_afq_dequant_f32(const uint32_t *weight,const float *scales,const float *biases,float *output,uint32_t rows,uint32_t cols,uint32_t bits,uint32_t group){
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
@@ -635,6 +693,18 @@ extern "C" __global__ void dkr_afq_dequant_f32(const uint32_t *weight,const floa
 extern "C" __global__ void dkr_afq_quant_f32(const float *input,uint32_t *weight,float *scales,float *biases,uint32_t rows,uint32_t cols,uint32_t bits,uint32_t group){
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
+  case 3: switch(group){
+    case 32: afq_quantize_cross_word<float,3,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<float,3,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<float,3,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_quantize_cross_word<float,6,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<float,6,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<float,6,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
   case 2: switch(group){
     case 32: afq_quantize_kernel<float,2,32>(input,weight,scales,biases,rows,cols); return;
     case 64: afq_quantize_kernel<float,2,64>(input,weight,scales,biases,rows,cols); return;
@@ -759,6 +829,18 @@ extern "C" __global__ void dkr_afq_dequant_f16(const uint32_t *weight,const __ha
 extern "C" __global__ void dkr_afq_quant_f16(const __half *input,uint32_t *weight,__half *scales,__half *biases,uint32_t rows,uint32_t cols,uint32_t bits,uint32_t group){
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
+  case 3: switch(group){
+    case 32: afq_quantize_cross_word<__half,3,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<__half,3,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<__half,3,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_quantize_cross_word<__half,6,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<__half,6,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<__half,6,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
   case 2: switch(group){
     case 32: afq_quantize_kernel<__half,2,32>(input,weight,scales,biases,rows,cols); return;
     case 64: afq_quantize_kernel<__half,2,64>(input,weight,scales,biases,rows,cols); return;
@@ -883,6 +965,18 @@ extern "C" __global__ void dkr_afq_dequant_bf16(const uint32_t *weight,const __n
 extern "C" __global__ void dkr_afq_quant_bf16(const __nv_bfloat16 *input,uint32_t *weight,__nv_bfloat16 *scales,__nv_bfloat16 *biases,uint32_t rows,uint32_t cols,uint32_t bits,uint32_t group){
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
+  case 3: switch(group){
+    case 32: afq_quantize_cross_word<__nv_bfloat16,3,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<__nv_bfloat16,3,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<__nv_bfloat16,3,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_quantize_cross_word<__nv_bfloat16,6,32>(input,weight,scales,biases,rows,cols); return;
+    case 64: afq_quantize_cross_word<__nv_bfloat16,6,64>(input,weight,scales,biases,rows,cols); return;
+    case 128: afq_quantize_cross_word<__nv_bfloat16,6,128>(input,weight,scales,biases,rows,cols); return;
+    default: return;
+  }
   case 2: switch(group){
     case 32: afq_quantize_kernel<__nv_bfloat16,2,32>(input,weight,scales,biases,rows,cols); return;
     case 64: afq_quantize_kernel<__nv_bfloat16,2,64>(input,weight,scales,biases,rows,cols); return;
@@ -961,6 +1055,114 @@ extern "C" __global__ void dkr_afq_qmm_bf16(const __nv_bfloat16 *input,const uin
     case 32: afq_qmm_kernel<__nv_bfloat16,8,32>(input,weight,scales,biases,output,m,n,k); return;
     case 64: afq_qmm_kernel<__nv_bfloat16,8,64>(input,weight,scales,biases,output,m,n,k); return;
     case 128: afq_qmm_kernel<__nv_bfloat16,8,128>(input,weight,scales,biases,output,m,n,k); return;
+    default: return;
+  }
+  default: return;
+  }
+}
+
+extern "C" __global__ void dkr_afq_routed_f32(const float *input,const uint32_t *weight,const float *scales,const float *biases,const uint32_t *ids,float *output,uint32_t tokens,uint32_t topk,uint32_t input_routes,uint32_t experts,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  switch(bits){
+  case 2: switch(group){
+    case 32: afq_routed<float,2,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<float,2,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<float,2,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 3: switch(group){
+    case 32: afq_routed<float,3,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<float,3,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<float,3,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 4: switch(group){
+    case 32: afq_routed<float,4,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<float,4,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<float,4,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_routed<float,6,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<float,6,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<float,6,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 8: switch(group){
+    case 32: afq_routed<float,8,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<float,8,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<float,8,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  default: return;
+  }
+}
+
+extern "C" __global__ void dkr_afq_routed_f16(const __half *input,const uint32_t *weight,const __half *scales,const __half *biases,const uint32_t *ids,__half *output,uint32_t tokens,uint32_t topk,uint32_t input_routes,uint32_t experts,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  switch(bits){
+  case 2: switch(group){
+    case 32: afq_routed<__half,2,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__half,2,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__half,2,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 3: switch(group){
+    case 32: afq_routed<__half,3,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__half,3,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__half,3,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 4: switch(group){
+    case 32: afq_routed<__half,4,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__half,4,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__half,4,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_routed<__half,6,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__half,6,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__half,6,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 8: switch(group){
+    case 32: afq_routed<__half,8,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__half,8,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__half,8,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  default: return;
+  }
+}
+
+extern "C" __global__ void dkr_afq_routed_bf16(const __nv_bfloat16 *input,const uint32_t *weight,const __nv_bfloat16 *scales,const __nv_bfloat16 *biases,const uint32_t *ids,__nv_bfloat16 *output,uint32_t tokens,uint32_t topk,uint32_t input_routes,uint32_t experts,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  switch(bits){
+  case 2: switch(group){
+    case 32: afq_routed<__nv_bfloat16,2,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__nv_bfloat16,2,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__nv_bfloat16,2,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 3: switch(group){
+    case 32: afq_routed<__nv_bfloat16,3,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__nv_bfloat16,3,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__nv_bfloat16,3,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 4: switch(group){
+    case 32: afq_routed<__nv_bfloat16,4,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__nv_bfloat16,4,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__nv_bfloat16,4,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 6: switch(group){
+    case 32: afq_routed<__nv_bfloat16,6,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__nv_bfloat16,6,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__nv_bfloat16,6,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    default: return;
+  }
+  case 8: switch(group){
+    case 32: afq_routed<__nv_bfloat16,8,32>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 64: afq_routed<__nv_bfloat16,8,64>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
+    case 128: afq_routed<__nv_bfloat16,8,128>(input,weight,scales,biases,ids,output,tokens,topk,input_routes,experts,n,k); return;
     default: return;
   }
   default: return;

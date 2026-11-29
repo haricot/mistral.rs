@@ -27,7 +27,10 @@ const F32_MANTISSA_MASK: u32 = 0x007f_ffff;
 const FP8_MAX_MANTISSA: u32 = 0x0060_0000;
 const FP8_SCALE_EXPONENT_BIAS: i32 = E8M0_BIAS + 8;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+mod cuda;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "cuda_dynamic.rs"]
 mod cuda;
 
 #[derive(Debug, Clone)]
@@ -297,6 +300,10 @@ impl QuantMethod for Mxfp8Linear {
             if let Some(output) = crate::moe::grouped_fp8::gather(input, indices, view)? {
                 return crate::routed_gemv::add_routed_bias(output, self.bias.as_ref(), indices);
             }
+        }
+        #[cfg(feature = "dkr-static-closure-probe")]
+        if input.device().is_cuda(){
+            candle_core::bail!("DKR_STATIC_CLOSURE: MXFP8 routed signature not admitted by typed catalogue");
         }
         let input = input
             .contiguous()?

@@ -10,3 +10,7 @@ MXFP8: 18 portable profiles (fake quantize, packed quantize, dequantize, scalar 
 Projected additional profiles: SM61 30 / 2 images, SM80 32 / 2 images. Prior projected master 4401/562; no limits changed. These projections are not proof of fit or model admission. Compiler owned by Cudaforge, Python stages exact-CC PTX only. Header dependencies watched.
 
 Remaining: runtime adapters and strict FFI fencing, independent numerical and ABI source audit, AFQ routed coverage and scope policy, GPU and performance qualification. No closure claims.
+
+## Successor runtime integration
+
+The strict adapter now adds 3 routed AFQ entries (15 AFQ profiles), and GPU 3/6 bit quantization is added inside the existing quant profiles, preserving the historical CPU min/max/constant-group rule and cross-word packing. Legacy non-strict implementations unchanged. Routed AFQ uses typed direct warp QMV and checks expert IDs on device. MXFP8 routed reuses existing routed-quant, with explicit rejection if no typed signature. AFQ QMM remains staged but not selected by the runtime (historical QMV preserved); non-transposed AFQ is explicitly unsupported in strict mode until separate typed contract, rather than silently materializing a dense weight. Exact source closure audit pending. SM61 +33 profiles / 2 images; SM80 +35 / 2 images. No catalogue limit changes. No compilation or qualification performed.

@@ -1695,7 +1695,9 @@ mod cpu_backend {
 // ============================================================
 //                    CUDA backend
 // ============================================================
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+use super::dynamic as cuda_backend;
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod cuda_backend {
     use super::*;
     use crate::afq::ffi;
