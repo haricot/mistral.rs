@@ -117,10 +117,11 @@ def self_test():
             else:raise AssertionError("invalid ATS signature admitted")
     print(f"DKR_R126_S9C3A1C4_3_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,mapped_memory_closed=True)
-    require(prior["review_remaining"]==27 and prior["custom_remaining"]==25,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==27,"inventory drift")
+def audit(root,gptq_reconstruct_closed=False):
+    prior=previous(root,mapped_memory_closed=True,gptq_reconstruct_closed=gptq_reconstruct_closed)
+    expected_review=25 if gptq_reconstruct_closed else 27
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"cuda_memory.rs"
     closed=[x for x in r["extern_inventory"] if x["path"]==path]
     require(len(closed)==1 and closed[0]["name"]=="mapped_memory_prefault" and
@@ -168,7 +169,7 @@ def audit(root):
     require('Package { name: "mapped-memory", source: "mapped_memory.cu", fast_math: false }' in builder and
         'pkg.name == "mapped-memory"' in builder,"Cudaforge registration")
     return dict(schema="dkr.r126.s9c3a1c4.3.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=1,review_remaining=27,custom_remaining=25,vendor_pending_link=2,
+        guarded_symbols=1,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=1,profiles_added_sm80=1,images_added=1,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+1,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],

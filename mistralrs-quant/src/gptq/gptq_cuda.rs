@@ -117,6 +117,7 @@ impl GptqLayer {
             if reconstruct {
                 let index = self.reconstruct_index.as_ref().ok_or_else(||
                     candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
+                crate::typed_quant_launch::check(&a,self.q_weight.device(),DType::F16,&[m,a.dim(1)?])?;
                 let dense = reconstruct_dynamic::reconstruct(&self.q_weight,qzeros,&self.scales,index,self.bits)?;
                 // Dense [K,N] output stays on the Candle stream through its normal matmul.
                 return a.matmul(&dense);

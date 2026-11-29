@@ -182,9 +182,9 @@ def self_test():
             else:raise AssertionError("invalid profile admitted")
     print(f"DKR_R126_S9C3A1C3_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False):
-    prior=previous(root,hqq_bnb_closed=True,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed)
-    expected_review=27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else 30
+def audit(root,embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False):
+    prior=previous(root,hqq_bnb_closed=True,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed)
+    expected_review=25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else 30
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     macro=macro_inventory(root)

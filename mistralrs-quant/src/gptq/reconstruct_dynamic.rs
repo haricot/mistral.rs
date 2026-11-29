@@ -140,4 +140,44 @@ mod tests{
         }
         Ok(())
     }
+    #[test]
+    fn typed_exllama_shuffled_permutation_all_widths()->Result<()>{
+        let dev=Device::new_cuda_with_stream(0)?;
+        let (k,n,groups)=(64usize,32usize,2usize);
+        let perm=(0..k).rev().map(|r|r as i32).collect::<Vec<_>>();
+        for bits in [2usize,3,4,8]{
+            let mask=(1u32<<bits)-1;
+            let (pw,pz)=(packed_words(k,bits)?,packed_words(n,bits)?);
+            let mut w=vec![0u32;pw*n];let mut z=vec![0u32;groups*pz];
+            let mut expected=vec![0f32;k*n];
+            for r in 0..k{for c in 0..n{
+                let code=((r*7+c*13+r*c) as u32)&mask;
+                let local=r%32;let base=(r/32)*bits;
+                if bits==3&&local>=30{
+                    for b in 0..3{w[(base+b)*n+c]|=((code>>b)&1)<<(15+(local-30)*16);}
+                }else{
+                    let (word,shift)=if bits==3{
+                        (local/10,((local%10)/2)*3+(local%2)*16)
+                    }else if bits==8{(local/4,(local%4)*8)}
+                    else{let width=32/bits;(local/width,((local%width)/2)*bits+(local%2)*16)};
+                    w[(base+word)*n+c]|=code<<shift;
+                }
+                let g=r/32;let scale=if g==0{0.5}else{2.0};
+                expected[perm[r] as usize*n+c]=(code as i32-1-g as i32) as f32*scale;
+            }}
+            for g in 0..groups{for c in 0..n{
+                let bit=c*bits;let shift=bit%32;let code=g as u32;
+                z[g*pz+bit/32]|=code<<shift;
+                if shift+bits>32{z[g*pz+bit/32+1]|=code>>(32-shift);}
+            }}
+            let w=Tensor::from_vec(w.into_iter().map(|x|x as i32).collect::<Vec<_>>(),(pw,n),&dev)?;
+            let z=Tensor::from_vec(z.into_iter().map(|x|x as i32).collect::<Vec<_>>(),(groups,pz),&dev)?;
+            let scale=Tensor::from_vec((0..groups*n).map(|i|if i<n{0.5f32}else{2.0}).collect::<Vec<_>>(),(groups,n),&dev)?.to_dtype(DType::F16)?;
+            let idx=Tensor::from_vec(perm.clone(),k,&dev)?;
+            let admitted=ReconstructionIndex::admit(&w,&z,&scale,&idx,bits as i32,true)?;
+            let out=reconstruct(&w,&z,&scale,&admitted,bits as i32)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            assert_eq!(out,expected);
+        }
+        Ok(())
+    }
 }
