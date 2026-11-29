@@ -4,6 +4,8 @@ mod ffi;
 mod reconstruct_dynamic;
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
 mod marlin_repack_dynamic;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod marlin_dynamic;
 #[cfg(not(feature = "cuda"))]
 mod gptq_cpu;
 #[cfg(feature = "cuda")]

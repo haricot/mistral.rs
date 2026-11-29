@@ -50,6 +50,7 @@ impl Output{
     pub fn new(name:&'static str,dtype:DType,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype,n,repr,zero:false}}
     pub fn zero_u32(name:&'static str,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype:DType::U32,n,repr,zero:true}}
     pub fn zero_f16(name:&'static str,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype:DType::F16,n,repr,zero:true}}
+    pub fn zero_activation(name:&'static str,dtype:DType,n:usize,repr:Option<&'static str>)->Self{Self{name,dtype,n,repr,zero:true}}
     fn binding(&self)->Result<Binding>{Ok(Binding{n:self.n,d:element(self.dtype)?,name:self.name,repr:self.repr,
         access:if self.zero{Access::ReadWrite}else{Access::Write}})}
 }
@@ -82,6 +83,13 @@ fn prepare(key:Key,device:&Device)->Result<PrevalidatedLaunchPlan>{
     if p.manifest.implementation_id!=format!("cuda.{entry}.v1")||p.manifest.entry!=entry||
        p.manifest.arguments!=params||p.manifest.block!=key.block||p.manifest.shared_mem_bytes!=key.shared{
         candle_core::bail!("typed quant exact manifest mismatch")
+    }
+    if key.family=="marlin" {
+        // Only independent full-K stripes are admitted by the Marlin adapter.
+        // Set opt-in dynamic shared before querying actual function occupancy.
+        let plan=p.prevalidate_launch_with_optin(&request,device).map_err(err)?;
+        let _resident=p.persistent_grid_x(key.grid[0],device).map_err(err)?;
+        return Ok(plan);
     }
     unsafe{p.prevalidate_launch_with_default_shared(&request,device,key.shared)}.map_err(err)
 }
@@ -145,6 +153,9 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
                     else if op.starts_with("gptq")&&*name=="activation"{4}else{1};
                 if p%alignment!=0{candle_core::bail!("GPTQ GEMM vector pointer alignment")}
             }
+            if family=="marlin"&&p%16!=0{
+                candle_core::bail!("Marlin GEMM effective pointer alignment")
+            }
             if family=="marlin_repack"&&p%16!=0{
                 candle_core::bail!("Marlin repack int4 effective pointer alignment")
             }
@@ -160,10 +171,11 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
     for o in outputs{
         let n=o.n;
         macro_rules! alloc{($ty:ty)=>{CudaStorage::wrap_cuda_slice(unsafe{dev.alloc::<$ty>(n)}?,dev.clone())}}
-        if o.zero&&!matches!(o.dtype,DType::U32|DType::F16){candle_core::bail!("typed quant unsupported zero output dtype")}
+        if o.zero&&!matches!(o.dtype,DType::U32|DType::F16|DType::BF16){candle_core::bail!("typed quant unsupported zero output dtype")}
         result.push(match o.dtype{
             DType::U32 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<u32>(n)?,dev.clone()),
             DType::F16 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<half::f16>(n)?,dev.clone()),
+            DType::BF16 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<half::bf16>(n)?,dev.clone()),
             DType::I32=>alloc!(i32),DType::U32=>alloc!(u32),DType::U8=>alloc!(u8),DType::F8E4M3=>alloc!(float8::F8E4M3),
             DType::F32=>alloc!(f32),DType::F16=>alloc!(half::f16),DType::BF16=>alloc!(half::bf16),
             _=>candle_core::bail!("typed quant unsupported output"),
@@ -176,6 +188,9 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
                 let slice=storage.as_cuda_slice_mut::<$ty>()?;
                 let len=slice.len();let (base,g)=slice.device_ptr_mut(&stream);
                 let p=span(base,len,0,o.n,std::mem::size_of::<$ty>())?;
+                if family=="marlin"&&p%16!=0{
+                    candle_core::bail!("Marlin GEMM output pointer alignment")
+                }
                 if family=="marlin_repack"&&p%16!=0{
                     candle_core::bail!("Marlin repack output int4 pointer alignment")
                 }

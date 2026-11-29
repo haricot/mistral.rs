@@ -118,6 +118,19 @@ impl KernelExecutionCache {
         Ok(kernel)
     }
 
+    /// Metadata-only admission against the verified (possibly model-scoped)
+    /// catalog. Actual function loading, ABI and resource checks remain mandatory.
+    pub fn supports_operation_on_device(&self, operation: &str, device: &Device) -> Result<bool> {
+        let cc = compute_capability(device)?;
+        if let Some(scope) = &self.scope {
+            ensure!(cc == scope.device_cc, "device CC differs from admitted model scope");
+        }
+        Ok(self.catalog.verified_modules().any(|module| {
+            let m = &module.manifest;
+            m.operation == operation && m.target_cc == cc && (m.min_cc..=m.max_cc).contains(&cc)
+        }))
+    }
+
     pub fn prepared_count(&self) -> Result<usize> {
         Ok(self
             .prepared

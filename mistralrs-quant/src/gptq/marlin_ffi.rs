@@ -1,9 +1,12 @@
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use std::os::raw::c_void;
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) const HAVE_MARLIN_KERNELS: bool = cfg!(has_marlin_kernels);
 
 #[allow(dead_code)]
 extern "C" {
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn marlin_gptq_4bit_f16(
         inputs: *const c_void,
         weight: *const i32,
@@ -18,6 +21,7 @@ extern "C" {
         stream: i64,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn marlin_gptq_4bit_bf16(
         inputs: *const c_void,
         weight: *const i32,
@@ -32,6 +36,7 @@ extern "C" {
         stream: i64,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn marlin_awq_4bit_f16(
         inputs: *const c_void,
         weight: *const i32,
@@ -46,6 +51,7 @@ extern "C" {
         stream: i64,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn marlin_awq_4bit_bf16(
         inputs: *const c_void,
         weight: *const i32,

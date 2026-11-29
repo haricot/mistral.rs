@@ -1,17 +1,25 @@
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use crate::utils::slice_ptr;
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::marlin_ffi::{
     marlin_awq_4bit_bf16, marlin_awq_4bit_f16,
     marlin_gptq_4bit_bf16, marlin_gptq_4bit_f16, HAVE_MARLIN_KERNELS,
 };
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::marlin_ffi::{awq_marlin_repack, gptq_marlin_repack};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle::backend::BackendStorage;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle::cuda_backend::cudarc::driver::DevicePtr;
-use candle::{CpuStorage, CudaStorage, DType, Layout, Result, Shape, Storage, Tensor};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle::{CpuStorage, CudaStorage, DType, Layout, Shape, Storage};
+use candle::{Result, Tensor};
 use candle_core as candle;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use half::{bf16, f16};
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 struct MarlinMatMul {
     workspace: Tensor,
     qzeros: Option<Tensor>,
@@ -19,6 +27,7 @@ struct MarlinMatMul {
     is_awq: bool,
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 impl MarlinMatMul {
     fn cuda_fwd_t<
         T: candle::cuda_backend::CudaDType + candle::cuda_backend::cudarc::driver::DeviceRepr,
@@ -165,6 +174,7 @@ impl MarlinMatMul {
     }
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 impl candle::CustomOp3 for MarlinMatMul {
     fn name(&self) -> &'static str {
         "MarlinMatMul"
@@ -199,6 +209,7 @@ impl candle::CustomOp3 for MarlinMatMul {
     }
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn marlin_matmul(
     x: &Tensor,
     qweight: &Tensor,
