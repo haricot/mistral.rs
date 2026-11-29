@@ -1,5 +1,7 @@
 #[cfg(feature = "cuda")]
 mod ffi;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod reconstruct_dynamic;
 #[cfg(not(feature = "cuda"))]
 mod gptq_cpu;
 #[cfg(feature = "cuda")]

@@ -4,18 +4,20 @@
 // Copyright contributors to the vLLM project
 
 use std::{
-    cell::RefCell,
-    collections::HashMap,
     sync::{atomic::AtomicUsize, Arc},
 };
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use std::{cell::RefCell, collections::HashMap};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle_core::{
+    cuda::cudarc::{cublas::{result::hgemm, sys::cublasOperation_t}, driver::CudaSlice},
+    WrapErr,
+};
 use candle_core::{
     cuda::{
-        cudarc::{
-            cublas::{result::hgemm, sys::cublasOperation_t},
-            driver::{CudaSlice, DevicePtr},
-        },
-        CudaStorageSlice, WrapErr,
+        cudarc::driver::DevicePtr,
+        CudaStorageSlice,
     },
     Context, CudaStorage, DType, Device, Result, Shape, Storage, Tensor, D,
 };
@@ -30,11 +32,14 @@ use crate::{
 };
 
 use super::{
-    ffi::{
-        gemm_half_q_half_alt, gemm_half_q_half_cuda_part, reconstruct_exllama, reconstruct_gptq,
-    },
+    ffi::{gemm_half_q_half_alt, gemm_half_q_half_cuda_part},
     marlin_ffi::HAVE_MARLIN_KERNELS,
 };
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use super::ffi::{reconstruct_exllama, reconstruct_gptq};
+#[cfg(feature = "dkr-static-closure-probe")]
+use super::reconstruct_dynamic::{self, ReconstructionIndex};
 
 const MARLIN_BITS: usize = 4;
 const MAX_Q_GEMM_ROWS_8BIT: i32 = 24;
@@ -42,11 +47,13 @@ const MAX_Q_GEMM_ROWS: i32 = 50;
 const MAX_ALT_GEMM_ROWS: i32 = 8;
 const BLOCK_M_SIZE_MAX: i32 = 8;
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 thread_local! {
     static ENGINE_TMP_DQS: RefCell<HashMap<usize, CudaSlice<f16>>> = RefCell::new(HashMap::new());
 }
 
 /// Get a temporary dequantization buffer for the current engine thread
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 fn get_tmp_dq_buffer(len: usize) -> Option<*mut f16> {
     ENGINE_TMP_DQS.with(|buffers| {
         buffers
@@ -57,6 +64,7 @@ fn get_tmp_dq_buffer(len: usize) -> Option<*mut f16> {
 }
 
 /// Insert a temporary dequantization buffer for the current engine thread
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 fn insert_tmp_dq_buffer(len: usize, buffer: CudaSlice<f16>) {
     ENGINE_TMP_DQS.with(|buffers| {
         buffers.borrow_mut().insert(len, buffer);
@@ -70,6 +78,8 @@ pub struct GptqLayer {
     scales: Tensor,         // f16
     bias: Option<Tensor>,   // f16
     g_idx: Option<Tensor>,  // i32
+    #[cfg(feature = "dkr-static-closure-probe")]
+    reconstruct_index: Option<ReconstructionIndex>,
     bits: i32,
     use_exllama: bool,
     workspace: Option<Tensor>,
@@ -95,8 +105,27 @@ impl GptqLayer {
             )
         }
 
+        // Select the reconstruction route before taking any legacy raw-pointer guards.
+        #[cfg(feature = "dkr-static-closure-probe")]
+        {
+            let m = a.dim(0)?;
+            let reconstruct = if use_exllama {
+                m > if self.bits == 8 { MAX_Q_GEMM_ROWS_8BIT as usize } else { MAX_Q_GEMM_ROWS as usize }
+            } else {
+                self.bits < 4 || m > MAX_ALT_GEMM_ROWS as usize
+            };
+            if reconstruct {
+                let index = self.reconstruct_index.as_ref().ok_or_else(||
+                    candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
+                let dense = reconstruct_dynamic::reconstruct(&self.q_weight,qzeros,&self.scales,index,self.bits)?;
+                // Dense [K,N] output stays on the Candle stream through its normal matmul.
+                return a.matmul(&dense);
+            }
+        }
+
         let dev = get_cuda_device(&a)?;
 
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         let cublas_handle = match a.device() {
             Device::Cuda(dev) => dev.cublas_handle(),
             _ => unreachable!(), // invariant enforced earlier
@@ -170,10 +199,6 @@ impl GptqLayer {
         let (c_ptr, c_guard) = c.device_ptr(c.stream());
         let c_ptr = c_ptr as *mut f16;
 
-        let len = (self.q_weight.dims()[0] * 32 / self.bits as usize) * self.q_weight.dims()[1];
-        let temp_dq_ptr =
-            get_tmp_dq_buffer(len).expect("Temporary dequantization buffer not found");
-
         let use_reconstruct = if use_exllama {
             (self.bits == 8 && m > MAX_Q_GEMM_ROWS_8BIT) || (self.bits != 8 && m > MAX_Q_GEMM_ROWS)
         } else {
@@ -183,6 +208,12 @@ impl GptqLayer {
         };
 
         if use_reconstruct {
+            #[cfg(feature = "dkr-static-closure-probe")]
+            candle_core::bail!("strict GPTQ reconstruction must use typed dispatch");
+            #[cfg(not(feature = "dkr-static-closure-probe"))]
+            {
+            let len = (self.q_weight.dims()[0] * 32 / self.bits as usize) * self.q_weight.dims()[1];
+            let temp_dq_ptr = get_tmp_dq_buffer(len).expect("Temporary dequantization buffer not found");
             // Reconstruct FP16 matrix, then cuBLAS
             let reconstruct_kernel = if use_exllama {
                 reconstruct_exllama
@@ -225,6 +256,7 @@ impl GptqLayer {
                 )
                 .w()?
             };
+            }
         } else if use_exllama {
             let max_chunks = m / BLOCK_M_SIZE_MAX;
             let last_chunk = max_chunks * BLOCK_M_SIZE_MAX;
@@ -313,6 +345,13 @@ impl QuantMethod for GptqLayer {
                 is_marlin,
                 is_awq,
             } => {
+                #[cfg(feature = "dkr-static-closure-probe")]
+                let reconstruct_index = if !is_marlin && !is_awq {
+                    let idx = g_idx.as_ref().ok_or_else(|| candle_core::Error::msg("GPTQ missing group index/permutation"))?;
+                    let zeros = qzeros.as_ref().ok_or_else(|| candle_core::Error::msg("GPTQ missing packed zeros"))?;
+                    Some(ReconstructionIndex::admit(&q_weight,zeros,&scales,idx,bits,use_exllama)?)
+                } else { None };
+                #[cfg(not(feature = "dkr-static-closure-probe"))]
                 if workspace.is_none() {
                     let dev = get_cuda_device(&q_weight)?;
                     let len = (q_weight.dims()[0] * 32 / bits as usize) * q_weight.dims()[1];
@@ -327,6 +366,8 @@ impl QuantMethod for GptqLayer {
                     qzeros,
                     scales,
                     g_idx,
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    reconstruct_index,
                     bits,
                     use_exllama,
                     bias,
@@ -487,17 +528,28 @@ pub fn gptq_linear(
         );
     }
 
+    #[cfg(feature = "dkr-static-closure-probe")]
+    if !matches!(*bits,2|3|4|8) || *group_size==0 || in_dim % *group_size != 0 {
+        candle_core::bail!("GPTQ unsupported bit width or incomplete group geometry");
+    }
+    // Standard three-bit GPTQ packs 32 values in three words, not 10 values per word.
+    #[cfg(feature = "dkr-static-closure-probe")]
+    let (packed_k,packed_n) = if *bits==3 && !is_awq && !marlin_format {
+        (reconstruct_dynamic::packed_words(in_dim,3)?, reconstruct_dynamic::packed_words(out_dim,3)?)
+    } else { (in_dim/pack_factor!(bits),out_dim/pack_factor!(bits)) };
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
+    let (packed_k,packed_n) = (in_dim/pack_factor!(bits),out_dim/pack_factor!(bits));
     let qw_shape = if !is_awq {
         //quantized gptq (k/pack_factor, n) format
         (
-            in_dim / pack_factor!(bits) / if marlin_format { 2 } else { 1 },
+            packed_k / if marlin_format { 2 } else { 1 },
             out_dim * if marlin_format { 2 } else { 1 },
         )
     } else {
         //quantized awq (k, n/pack_factor) format
         (
             in_dim * if marlin_format { 2 } else { 1 },
-            out_dim / pack_factor!(bits) / if marlin_format { 2 } else { 1 },
+            packed_n / if marlin_format { 2 } else { 1 },
         )
     };
 
@@ -572,7 +624,7 @@ pub fn gptq_linear(
         }
 
         let qzeros = vb.get_with_hints_dtype(
-            (scale_and_zero_size, out_dim / pack_factor!(bits)),
+            (scale_and_zero_size, packed_n),
             "qzeros",
             Default::default(),
             DType::I32,

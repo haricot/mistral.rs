@@ -2,6 +2,7 @@ use half::f16;
 
 #[allow(dead_code)]
 extern "C" {
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn reconstruct_exllama(
         b_q_weight: *const u32,
         b_qzeros: *const u32,
@@ -14,6 +15,7 @@ extern "C" {
         bit: i32,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn reconstruct_gptq(
         b_q_weight: *const u32,
         b_qzeros: *const u32,
