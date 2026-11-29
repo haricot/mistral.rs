@@ -91,6 +91,7 @@ pub struct GptqLayer {
     #[cfg(feature = "dkr-static-closure-probe")]
     marlin_admission: Option<Admission>,
     is_marlin: bool,
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     is_awq: bool,
 }
 
@@ -396,6 +397,7 @@ impl QuantMethod for GptqLayer {
                     #[cfg(feature = "dkr-static-closure-probe")]
                     marlin_admission,
                     is_marlin,
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
                     is_awq,
                 })
             }
@@ -492,6 +494,10 @@ impl QuantMethod for GptqLayer {
             self.q_weight.dim(1)?,
             self.q_weight.dim(0)?.saturating_mul(pack),
         ];
+        #[cfg(feature = "dkr-static-closure-probe")]
+        let shape=if self.is_marlin{
+            vec![self.scales.dim(1)?,crate::typed_quant_launch::mul(self.q_weight.dim(0)?,16)?]
+        }else{shape};
         Ok(crate::plan_weight_isq(
             self.scales.dtype(),
             self.scales.device().clone(),

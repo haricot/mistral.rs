@@ -207,9 +207,9 @@ def self_test():
             else:raise AssertionError("invalid direct GEMM profile admitted")
     print(f"DKR_R126_S9C3A1C5_2_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,marlin_repack_closed=False):
-    prior=previous(root,gptq_gemm_closed=True,marlin_repack_closed=marlin_repack_closed)
-    expected_review=21 if marlin_repack_closed else 23
+def audit(root,marlin_repack_closed=False, marlin_gemm_closed=False):
+    prior=previous(root,gptq_gemm_closed=True,marlin_repack_closed=marlin_repack_closed,marlin_gemm_closed=marlin_gemm_closed)
+    expected_review=17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"gptq/ffi.rs"
@@ -217,7 +217,7 @@ def audit(root,marlin_repack_closed=False):
     require(len(declarations)==4 and {x["name"] for x in declarations}==CLOSED and
             all(x["classification"]=="local_cfg_excluded" for x in declarations),"GPTQ FFI complete local fences")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
-    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==(4 if marlin_repack_closed else 6),"Marlin residual partition")
+    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==(0 if marlin_gemm_closed else 4 if marlin_repack_closed else 6),"Marlin residual partition")
     source=(root/PKG/"gptq_gemm.cu").read_text();build=module(root/PKG/"build.py");plans={}
     legacy=(root/"mistralrs-quant/kernels/gptq/q_gemm.cu").read_text()
     legacy_math(source,legacy)
@@ -260,7 +260,7 @@ def audit(root,marlin_repack_closed=False):
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[]),
         exllama_mcount_specializations=32,legacy_math_preserved=True,splitk_prezero=True,tail_barrier_safe=True,
         private_index_reused=True,direct_gemm_migrated=True,dense_reconstruction_in_direct=False,partial_workspace=False,
-        marlin_migrated=False,gpu_tests_staged=True,oracle_cases=oracle(),model_scope_fit_proven=False,
+        marlin_migrated=marlin_gemm_closed,gpu_tests_staged=True,oracle_cases=oracle(),model_scope_fit_proven=False,
         compilation=False,link_qualified=False,numeric_qualified=False,full_closure=False)
 
 def main():

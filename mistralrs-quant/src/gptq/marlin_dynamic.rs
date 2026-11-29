@@ -109,6 +109,13 @@ pub(super) fn candidates(device:&Device,k:usize,n:usize,groups:usize,dt:DType,aw
     if limit<SHARED as i32{return Ok(None)}
     q::dim(k)?;q::dim(n)?;q::dim(groups)?;
     q::dim(q::mul(k,n)?)?;
+    // Bound the weight/scale/zero residency before any preparation copy.
+    let bytes=q::mul(k,n)?/2;
+    let scales=q::mul(q::mul(groups,n)?,2)?;
+    let zeros=if awq{q::mul(groups,n)?/2}else{0};
+    if bytes.checked_add(scales).and_then(|v|v.checked_add(zeros)).is_none_or(|v|v>MAX_TENSOR_BYTES){
+        return Ok(None)
+    }
     Ok(Some(Admission{k,n,groups,dtype:dt,awq,tiles}))
 }
 pub(super) fn repack_available(device:&Device,awq:bool)->Result<bool>{
@@ -194,7 +201,7 @@ fn independent_grid(k:usize,n:usize,groups:usize,t:Tile,m:usize,par:usize)->Resu
     let grid=q::mul(nt,par)?;
     // The device sets iters=ceil(kt*nt*par/grid), with group rounding.
     // Exactly kt iterations => one full K column per CTA, slice_count=1.
-    q::dim(q::mul(kt,grid)?)?;
+    q::dim(q::mul(kt,grid)?.checked_add(grid.max(kt)).ok_or_else(||q::err("Marlin stripe ceil overflow"))?)?;
     for v in [q::mul(m,k)?,q::mul(m,n)?,q::mul(k,n)?,q::mul(groups,n)?]{q::dim(v)?;}
     Ok([q::dim(grid)?,1,1])
 }
@@ -268,6 +275,64 @@ mod tests{
         }
         assert!(symmetric_canonical(&[0x77777777;16],&(0..128).map(|i|i/64).collect::<Vec<i32>>(),128,64,2));
         assert!(!symmetric_canonical(&[0x77777776;16],&[0;128],128,64,2));
+        Ok(())
+    }
+    #[test]
+    fn typed_marlin_gemm_reference_four_families()->Result<()>{
+        use super::super::marlin_repack_dynamic;
+        let dev=Device::new_cuda_with_stream(0)?;
+        let stream=dev.as_cuda_device()?.cuda_stream();
+        let major=stream.context().attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).map_err(q::err)?;
+        if major<8{return Ok(())} // hardware test only
+        let (k,n)=(256usize,128usize);
+        let undo=[0usize,4,1,5,2,6,3,7];
+        for awq in [false,true]{for dt in [DType::F16,DType::BF16]{for groups in [1usize,2,4]{
+            let value=|r:usize,c:usize|((r*3+c*5+r*c+1)%16) as u32;
+            let zp=|g:usize,c:usize|if awq{((g*5+c*3+2)%16) as u32}else{8};
+            let scale=|g:usize,c:usize|if (g+c)%2==0{0.25f32}else{0.5};
+            let mut weight=vec![0u32;k*n/8];
+            let mut zeros=vec![0u32;groups*n/8];
+            let mut dense=vec![0f32;k*n];
+            for r in 0..k{for c in 0..n{
+                let (w,shift)=if awq{(r*(n/8)+c/8,undo[c%8]*4)}else{(r/8*n+c,(r%8)*4)};
+                weight[w]|=value(r,c)<<shift;
+                let g=r/(k/groups);
+                dense[r*n+c]=(value(r,c) as i32-zp(g,c) as i32) as f32*scale(g,c);
+            }}
+            for g in 0..groups{for c in 0..n{
+                zeros[g*(n/8)+c/8]|=zp(g,c)<<(undo[c%8]*4);
+            }}
+            let shape=if awq{(k,n/8)}else{(k/8,n)};
+            let raw=Tensor::from_vec(weight.into_iter().map(|w|w as i32).collect::<Vec<_>>(),shape,&dev)?;
+            let w=marlin_repack_dynamic::repack(&raw,None,k,4,awq)?;
+            let z=if awq{
+                let raw=Tensor::from_vec(zeros.into_iter().map(|z|z as i32).collect::<Vec<_>>(),(groups,n/8),&dev)?;
+                Some(convert_awq_zeros(&raw,groups,n)?)
+            }else{None};
+            let perm=if groups==1{
+                (0..4).flat_map(|i|[0,1,8,9,16,17,24,25].map(move|j|2*i+j)).collect::<Vec<_>>()
+            }else{
+                (0..8).flat_map(|i|(0..8).map(move|j|i+8*j)).collect::<Vec<_>>()
+            };
+            let mut scales=Vec::new();
+            for g in 0..groups{for tile in 0..n/perm.len(){for &c in &perm{
+                scales.push(scale(g,tile*perm.len()+c));
+            }}}
+            let s=Tensor::from_vec(scales,(groups,n),&dev)?.to_dtype(dt)?;
+            let plan=Admission::admit(&w,&s,z.as_ref(),4,awq)?;
+            for m in [1usize,17,65,257]{
+                let mut a=vec![0f32;(m+1)*k];let mut expected=vec![0f32;m*n];
+                for row in 0..m{
+                    for pos in [row%64,128+row%64]{
+                        a[(row+1)*k+pos]=1.0;
+                        for c in 0..n{expected[row*n+c]+=dense[pos*n+c];}
+                    }
+                }
+                let a=Tensor::from_vec(a,(m+1,k),&dev)?.to_dtype(dt)?.narrow(0,1,m)?;
+                let got=plan.forward(&a,&w,&s,z.as_ref())?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                assert_eq!(got,expected,"Marlin awq={awq} dtype={dt:?} groups={groups} m={m}");
+            }
+        }}}
         Ok(())
     }
 }

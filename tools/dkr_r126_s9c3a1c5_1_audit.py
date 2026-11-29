@@ -184,9 +184,9 @@ def self_test():
             else:raise AssertionError("invalid reconstruction profile admitted")
     print(f"DKR_R126_S9C3A1C5_1_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,gptq_gemm_closed=False, marlin_repack_closed=False):
-    prior=previous(root,gptq_reconstruct_closed=True,gptq_gemm_closed=gptq_gemm_closed,marlin_repack_closed=marlin_repack_closed)
-    expected_review=21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25
+def audit(root,gptq_gemm_closed=False, marlin_repack_closed=False, marlin_gemm_closed=False):
+    prior=previous(root,gptq_reconstruct_closed=True,gptq_gemm_closed=gptq_gemm_closed,marlin_repack_closed=marlin_repack_closed,marlin_gemm_closed=marlin_gemm_closed)
+    expected_review=17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"gptq/ffi.rs"
@@ -196,7 +196,7 @@ def audit(root,gptq_gemm_closed=False, marlin_repack_closed=False):
     require(len(declarations)==4 and {x["name"] for x in declarations if x["classification"]=="local_cfg_excluded"}==expected_closed and
             {x["name"] for x in declarations if x["classification"].startswith("review_")}==expected_open,"exact reconstruction/direct GEMM partition")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
-    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==(4 if marlin_repack_closed else 6),"Marlin residual partition")
+    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==(0 if marlin_gemm_closed else 4 if marlin_repack_closed else 6),"Marlin residual partition")
     source=(root/PKG/"gptq_reconstruct.cu").read_text();build=module(root/PKG/"build.py");plans={}
     for cc in (61,80):
         rows=build.plan(cc);check_plan(rows,cc);check_cuda(source,cc)
@@ -233,7 +233,7 @@ def audit(root,gptq_gemm_closed=False, marlin_repack_closed=False):
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[]),
         gptq_crossword3=True,exllama_shuffled=True,private_index_snapshot=True,index_validated_on_admission=True,
-        fresh_dense_output=True,typed_reconstruction=True,direct_gemm_migrated=gptq_gemm_closed,marlin_migrated=False,
+        fresh_dense_output=True,typed_reconstruction=True,direct_gemm_migrated=gptq_gemm_closed,marlin_migrated=marlin_gemm_closed,
         gpu_tests_staged=True,oracle_cases=oracle(),model_scope_fit_proven=False,
         compilation=False,link_qualified=False,numeric_qualified=False,full_closure=False)
 

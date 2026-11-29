@@ -213,13 +213,16 @@ def self_test():
         else:raise AssertionError("SM61 admitted Marlin")
     print(f"DKR_R126_S9C3A1C5_3A_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,marlin_repack_closed=True)
-    require(prior["review_remaining"]==21 and prior["custom_remaining"]==19,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==21,"inventory drift")
+def audit(root,marlin_gemm_closed=False):
+    prior=previous(root,marlin_repack_closed=True,marlin_gemm_closed=marlin_gemm_closed)
+    expected_review=17 if marlin_gemm_closed else 21
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==Q+"gptq/marlin_ffi.rs"]
-    require(len(records)==6 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==REPACK and
-            {x["name"] for x in records if x["classification"].startswith("review_")}==GEMM,"repack/GEMM exact FFI partition")
+    expected_closed=REPACK|GEMM if marlin_gemm_closed else REPACK
+    expected_open=set() if marlin_gemm_closed else GEMM
+    require(len(records)==6 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==expected_closed and
+            {x["name"] for x in records if x["classification"].startswith("review_")}==expected_open,"repack/GEMM exact FFI partition")
     legacy_device(root)
     source=(root/PKG/"marlin.cu").read_text();build=module(root/PKG/"build.py")
     require(build.images(61)==[] and build.plan(61)==[],"no fake SM61 Marlin")
@@ -247,12 +250,12 @@ def audit(root):
             'pkg.name == "marlin" && cc < 80' in builder and 'format!("-DDKR_MARLIN_IMAGE={id}")' in builder,
             "Cudaforge native architecture gate")
     return dict(schema="dkr.r126.s9c3a1c5.3a.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=2,review_remaining=21,custom_remaining=19,vendor_pending_link=2,
+        guarded_symbols=2,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=0,images_added_sm61=0,profiles_added_sm80=144,images_added_sm80=5,plans=plans,
         projected_master_logical=prior["projected_master_logical"],projected_master_physical_upper=prior["projected_master_physical_upper"],
         active_limits=prior["active_limits"],explicit_unsupported_previous=prior["explicit_unsupported_previous"],
         prior_new_gaps=prior.get("prior_new_gaps",[]),marlin_repack_migrated=True,marlin_gemm_producer_staged=True,
-        marlin_gemm_migrated=False,model_loader_switched=False,legacy_device_bodies_preserved=True,
+        marlin_gemm_migrated=marlin_gemm_closed,model_loader_switched=marlin_gemm_closed,legacy_device_bodies_preserved=True,
         shared_memory_exact_repack=True,sm61_marlin_profiles=0,gpu_repack_test_staged=True,oracle_cases=oracle(),
         compilation=False,link_qualified=False,numeric_qualified=False,full_closure=False)
 
