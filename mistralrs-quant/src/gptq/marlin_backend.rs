@@ -1,9 +1,11 @@
 use crate::utils::slice_ptr;
 
 use super::marlin_ffi::{
-    awq_marlin_repack, gptq_marlin_repack, marlin_awq_4bit_bf16, marlin_awq_4bit_f16,
+    marlin_awq_4bit_bf16, marlin_awq_4bit_f16,
     marlin_gptq_4bit_bf16, marlin_gptq_4bit_f16, HAVE_MARLIN_KERNELS,
 };
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use super::marlin_ffi::{awq_marlin_repack, gptq_marlin_repack};
 use candle::backend::BackendStorage;
 use candle::cuda_backend::cudarc::driver::DevicePtr;
 use candle::{CpuStorage, CudaStorage, DType, Layout, Result, Shape, Storage, Tensor};
@@ -215,6 +217,7 @@ pub fn marlin_matmul(
     x.apply_op3(qweight, scale, op)
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 struct MarlinRepack {
     perm: Option<Tensor>,
     k: i32,
@@ -222,6 +225,7 @@ struct MarlinRepack {
     is_awq: bool, //awq or gptq
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 impl MarlinRepack {
     fn cuda_fwd_t<
         T: candle::cuda_backend::CudaDType + candle::cuda_backend::cudarc::driver::DeviceRepr,
@@ -301,6 +305,7 @@ impl MarlinRepack {
     }
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 impl candle::CustomOp1 for MarlinRepack {
     fn name(&self) -> &'static str {
         "MarlinRepack"
@@ -319,6 +324,7 @@ impl candle::CustomOp1 for MarlinRepack {
     }
 }
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn marlin_weight_repack(
     qweight: &Tensor,
     perm: &Option<Tensor>,
@@ -333,4 +339,15 @@ pub fn marlin_weight_repack(
         is_awq,
     };
     qweight.apply_op1(op)
+}
+
+#[cfg(feature = "dkr-static-closure-probe")]
+pub fn marlin_weight_repack(
+    qweight: &Tensor,
+    perm: &Option<Tensor>,
+    size_k: usize,
+    bits: i32,
+    is_awq: bool,
+) -> Result<Tensor> {
+    super::marlin_repack_dynamic::repack(qweight,perm.as_ref(),size_k,bits,is_awq)
 }

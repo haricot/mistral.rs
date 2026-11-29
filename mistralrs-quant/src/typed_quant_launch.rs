@@ -54,10 +54,14 @@ impl Output{
         access:if self.zero{Access::ReadWrite}else{Access::Write}})}
 }
 #[derive(Clone,Copy,Eq,PartialEq)]
-struct Key{family:&'static str,op:&'static str,dt:DType,grid:[u32;3],block:[u32;3],
+struct Key{family:&'static str,op:&'static str,dt:DType,grid:[u32;3],block:[u32;3],shared:u32,
     bindings:[Option<Binding>;8],scalars:[Option<&'static str>;8]}
 thread_local!{static PLANS:RefCell<LaunchPlanCache<Key,PrevalidatedLaunchPlan>>=RefCell::new(LaunchPlanCache::new());}
 fn profile_tag(family:&str,op:&str,dt:DType)->Result<&'static str>{
+    if family=="marlin_repack" {
+        return match dt {DType::I32=>Ok("i32"),DType::U32=>Ok("u32"),
+            _=>candle_core::bail!("Marlin repack storage dtype")};
+    }
     if family=="hqq" && op=="pack" {
         return match dt {DType::U8=>Ok("u8"),DType::U32=>Ok("u32"),
             _=>candle_core::bail!("HQQ pack input dtype")};
@@ -73,13 +77,13 @@ fn prepare(key:Key,device:&Device)->Result<PrevalidatedLaunchPlan>{
         params.push(Parameter::Scalar{name:name.into(),dtype:ElementType::U32});
         args.push(Argument::Scalar{dtype:ElementType::U32});
     }
-    let mut request=LaunchRequest{operation:format!("quant.{}.{}.{}.v1",key.family,key.op,tag),cc:0,args,grid:key.grid,max_dynamic_shared_mem_bytes:0};
+    let mut request=LaunchRequest{operation:format!("quant.{}.{}.{}.v1",key.family,key.op,tag),cc:0,args,grid:key.grid,max_dynamic_shared_mem_bytes:key.shared};
     let p=catalog()?.prepare_for_device(&mut request,device).map_err(err)?;
     if p.manifest.implementation_id!=format!("cuda.{entry}.v1")||p.manifest.entry!=entry||
-       p.manifest.arguments!=params||p.manifest.block!=key.block||p.manifest.shared_mem_bytes!=0{
+       p.manifest.arguments!=params||p.manifest.block!=key.block||p.manifest.shared_mem_bytes!=key.shared{
         candle_core::bail!("typed quant exact manifest mismatch")
     }
-    unsafe{p.prevalidate_launch_with_default_shared(&request,device,0)}.map_err(err)
+    unsafe{p.prevalidate_launch_with_default_shared(&request,device,key.shared)}.map_err(err)
 }
 fn span(base:u64,len:usize,offset:usize,n:usize,w:usize)->Result<u64>{
     if base==0||base%(w as u64)!=0||offset.checked_add(n).is_none_or(|end|end>len){
@@ -101,13 +105,18 @@ fn budget(bindings:&[Option<Binding>])->Result<()>{
 pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device,
     inputs:&[Input<'_>],outputs:&[Output],scalars:&[(&'static str,u32)],
     grid:[u32;3],block:[u32;3])->Result<Vec<CudaStorage>>{
+    launch_with_shared(family,op,dt,device,inputs,outputs,scalars,grid,block,0)
+}
+fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Device,
+    inputs:&[Input<'_>],outputs:&[Output],scalars:&[(&'static str,u32)],
+    grid:[u32;3],block:[u32;3],shared:u32)->Result<Vec<CudaStorage>>{
     if inputs.len()+outputs.len()>8||scalars.len()>8||grid.contains(&0)||grid[0]>i32::MAX as u32||grid[1]>65535||grid[2]>65535{
         candle_core::bail!("typed quant launch geometry")
     }
     profile_tag(family,op,dt)?;
     let dev=device.as_cuda_device()?;let stream=dev.cuda_stream();
     stream.context().bind_to_thread().map_err(err)?;
-    let mut key=Key{family,op,dt,grid,block,bindings:[None;8],scalars:[None;8]};
+    let mut key=Key{family,op,dt,grid,block,shared,bindings:[None;8],scalars:[None;8]};
     for (i,(storage,l,name,repr)) in inputs.iter().enumerate(){
         if !l.is_contiguous(){candle_core::bail!("typed quant noncontiguous storage")}
         key.bindings[i]=Some(Binding{n:count(l.dims())?,d:element(storage.dtype())?,name:*name,repr:*repr,access:Access::Read});
@@ -135,6 +144,9 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
                     else if op.starts_with("exllama")&&*name=="scales"{4}
                     else if op.starts_with("gptq")&&*name=="activation"{4}else{1};
                 if p%alignment!=0{candle_core::bail!("GPTQ GEMM vector pointer alignment")}
+            }
+            if family=="marlin_repack"&&p%16!=0{
+                candle_core::bail!("Marlin repack int4 effective pointer alignment")
             }
             guards.push(g);p
         }}}
@@ -164,6 +176,9 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
                 let slice=storage.as_cuda_slice_mut::<$ty>()?;
                 let len=slice.len();let (base,g)=slice.device_ptr_mut(&stream);
                 let p=span(base,len,0,o.n,std::mem::size_of::<$ty>())?;
+                if family=="marlin_repack"&&p%16!=0{
+                    candle_core::bail!("Marlin repack output int4 pointer alignment")
+                }
                 out_guards.push(g);p
             }}}
             ptrs.push(match o.dtype{
@@ -189,13 +204,18 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
 pub(super) fn from_tensors(family:&'static str,op:&'static str,dt:DType,device:&Device,
     inputs:&[(&Tensor,&'static str,Option<&'static str>)],outputs:&[Output],scalars:&[(&'static str,u32)],
     grid:[u32;3],block:[u32;3])->Result<Vec<CudaStorage>>{
+    from_tensors_with_shared(family,op,dt,device,inputs,outputs,scalars,grid,block,0)
+}
+pub(super) fn from_tensors_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Device,
+    inputs:&[(&Tensor,&'static str,Option<&'static str>)],outputs:&[Output],scalars:&[(&'static str,u32)],
+    grid:[u32;3],block:[u32;3],shared:u32)->Result<Vec<CudaStorage>>{
     for (t,_,_) in inputs{check(t,device,t.dtype(),t.dims())?;}
     let held=inputs.iter().map(|(t,_,_)|t.storage_and_layout()).collect::<Vec<_>>();
     let views=held.iter().zip(inputs).map(|((s,l),(_,name,repr))|{
         let Storage::Cuda(s)=&**s else{candle_core::bail!("typed quant expected CUDA")};
         Ok((s,*l,*name,*repr))
     }).collect::<Result<Vec<_>>>()?;
-    launch(family,op,dt,device,&views,outputs,scalars,grid,block)
+    launch_with_shared(family,op,dt,device,&views,outputs,scalars,grid,block,shared)
 }
 pub(super) fn tensor(s:CudaStorage,shape:impl Into<Shape>)->Tensor{
     Tensor::from((Storage::Cuda(s),shape.into()))

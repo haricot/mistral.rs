@@ -60,6 +60,7 @@ extern "C" {
         stream: i64,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn gptq_marlin_repack(
         weight: *const c_void,
         perm: *const c_void,
@@ -70,6 +71,7 @@ extern "C" {
         stream: i64,
     );
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub(crate) fn awq_marlin_repack(
         weight: *const c_void,
         perm: *const c_void,
