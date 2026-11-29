@@ -252,6 +252,7 @@ extern "C" __global__ __launch_bounds__(Q4_QSA_TOPK_THREADS) void dkr_qsa_read_t
   for(uint32_t j=threadIdx.x;j<topk;j+=blockDim.x)out[j]=-1;
   if(threadIdx.x==0)bad=(uint32_t(nb)>score_stride);
   __syncthreads();
+  if(bad){if(threadIdx.x==0)n_selected[t]=0;return;}
   // Check every completed compressed group, including identity selection.
   for(uint64_t j=threadIdx.x;j<uint32_t(nb);j+=blockDim.x)
       if(key_row(tables,seq,int(j*ratio),table_width,page_size,ratio,key_rows)<0)
@@ -259,7 +260,7 @@ extern "C" __global__ __launch_bounds__(Q4_QSA_TOPK_THREADS) void dkr_qsa_read_t
   __syncthreads();
   if(bad){if(threadIdx.x==0)n_selected[t]=0;return;}
   if (uint32_t(nb) <= topk) {
-    for (int i = threadIdx.x; i < nb; i += blockDim.x) {
+    for (int64_t i = threadIdx.x; i < nb; i += blockDim.x) {
       out[i] = i;
     }
     if (threadIdx.x == 0) {

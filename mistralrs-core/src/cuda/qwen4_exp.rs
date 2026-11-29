@@ -71,7 +71,7 @@ mod ffi {
             hist_len: i32,
             stream: i64,
         );
-        #[cfg(feature = "cutile")]
+        #[cfg(all(feature = "cutile", not(feature = "dkr-static-closure-probe")))]
         pub(super) fn qwen4_qsa_topk(
             scores: *const f32,
             score_stride: i32,
@@ -145,6 +145,7 @@ mod ffi {
             dtype: i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_qsa_select(
             q: *const c_void,
             block_keys: *const c_void,
@@ -161,6 +162,7 @@ mod ffi {
             dtype: i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_qsa_attention(
             q: *const c_void,
             k_cache: *const c_void,
@@ -654,6 +656,11 @@ pub(crate) fn qsa_finalize(args: QsaFinalizeArgs<'_>) -> Result<()> {
 }
 
 /// Per-query top-k blocks as `(selected [tokens, topk], n_selected [tokens])`, both i32.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn qsa_select(q:&Tensor,block_keys:&Tensor,layout:&TokenLayout,paged:&PagedView<'_>,shape:&QsaShape,max_blocks:usize)->Result<(Tensor,Tensor)>{
+    super::qwen4_qsa_read_dynamic::select(q,block_keys,layout,paged,shape,max_blocks)
+}
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn qsa_select(
     q: &Tensor,
     block_keys: &Tensor,
@@ -704,7 +711,7 @@ pub(crate) fn qsa_select_cutile(
     shape: &QsaShape,
     max_blocks: usize,
 ) -> Result<Option<(Tensor, Tensor)>> {
-    #[cfg(feature = "cutile")]
+    #[cfg(all(feature = "cutile", not(feature = "dkr-static-closure-probe")))]
     {
         let (Some(meta), Device::Cuda(dev)) = (layout.cutile.as_ref(), q.device()) else {
             return Ok(None);
@@ -756,7 +763,7 @@ pub(crate) fn qsa_select_cutile(
         }
         Ok(Some((selected, n_selected)))
     }
-    #[cfg(not(feature = "cutile"))]
+    #[cfg(any(not(feature = "cutile"), feature = "dkr-static-closure-probe"))]
     {
         let _ = (q, block_keys, layout, paged, shape, max_blocks);
         Ok(None)
@@ -765,7 +772,7 @@ pub(crate) fn qsa_select_cutile(
 
 /// cuTile attention for supported prefill and rectangular decode layouts.
 pub(crate) fn qsa_attention_cutile(args: &QsaAttentionArgs<'_>) -> Result<Option<Tensor>> {
-    #[cfg(feature = "cutile")]
+    #[cfg(all(feature = "cutile", not(feature = "dkr-static-closure-probe")))]
     {
         if args.layout.tok_seq.is_none() {
             let Device::Cuda(dev) = args.q.device() else {
@@ -832,7 +839,7 @@ pub(crate) fn qsa_attention_cutile(args: &QsaAttentionArgs<'_>) -> Result<Option
         )?;
         Ok(Some(out))
     }
-    #[cfg(not(feature = "cutile"))]
+    #[cfg(any(not(feature = "cutile"), feature = "dkr-static-closure-probe"))]
     {
         let _ = args;
         Ok(None)
@@ -853,6 +860,11 @@ pub(crate) struct QsaAttentionArgs<'a> {
 }
 
 /// Attention of `q: [tokens, q_heads, 256]` over each query's selected blocks plus its tail.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn qsa_attention(args:QsaAttentionArgs<'_>)->Result<Tensor>{
+    super::qwen4_qsa_read_dynamic::attend(args)
+}
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn qsa_attention(args: QsaAttentionArgs<'_>) -> Result<Tensor> {
     let q = args.q.contiguous()?;
     let (n_tokens, n_q_heads, head_dim) = q.dims3()?;

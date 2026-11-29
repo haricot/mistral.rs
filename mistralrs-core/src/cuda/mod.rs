@@ -69,6 +69,8 @@ mod qwen4_ple_gate_dynamic;
 mod qwen4_ple_state_dynamic;
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
 mod qwen4_qsa_cache_dynamic;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod qwen4_qsa_read_dynamic;
 #[cfg(feature = "cuda")]
 pub(crate) mod qwen4_exp;
 #[cfg(feature = "cuda")]
