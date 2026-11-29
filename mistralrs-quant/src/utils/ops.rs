@@ -1107,7 +1107,7 @@ impl NonZero {
     }
 }
 
-#[cfg(all(feature = "cuda", not(cuda_ge_13000)))]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe"), not(cuda_ge_13000)))]
 mod cuda_ops_cccl2 {
     use super::*;
 
@@ -1179,7 +1179,7 @@ mod cuda_ops_cccl2 {
     }
 }
 
-#[cfg(all(feature = "cuda", cuda_ge_13000))]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe"), cuda_ge_13000))]
 mod cuda_ops_cccl3 {
     use super::*;
 
@@ -1251,9 +1251,9 @@ mod cuda_ops_cccl3 {
     }
 }
 
-#[cfg(all(feature = "cuda", not(cuda_ge_13000)))]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe"), not(cuda_ge_13000)))]
 use cuda_ops_cccl2::{count_nonzero_cuda, nonzero_cuda};
-#[cfg(all(feature = "cuda", cuda_ge_13000))]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe"), cuda_ge_13000))]
 use cuda_ops_cccl3::{count_nonzero_cuda, nonzero_cuda};
 
 impl CustomOp1 for NonZero {
@@ -1284,7 +1284,16 @@ impl CustomOp1 for NonZero {
         Ok((result, shape))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(
+        &self,
+        storage: &candle_core::CudaStorage,
+        layout: &Layout,
+    ) -> Result<(candle_core::CudaStorage, Shape)> {
+        super::typed_nonzero::cuda_fwd(storage, layout)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         storage: &candle_core::CudaStorage,

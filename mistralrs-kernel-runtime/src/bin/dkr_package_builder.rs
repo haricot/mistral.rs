@@ -483,11 +483,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
                 if !status.success(){return Err(format!("GDN recurrence packaging failed: {status}").into());}
             }
-        } else if matches!(pkg.name, "quant-utils" | "nonzero") {
+        } else if pkg.name == "quant-utils" || pkg.name == "nonzero" {
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&[])?;
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
                 .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
-            if !status.success(){return Err(format!("quant-utils shard packaging failed: {status}").into());}
+            if !status.success(){return Err(format!("{} shard packaging failed: {status}",pkg.name).into());}
         } else if pkg.name == "argsort" {
             let watched=[root.join("mistralrs-core/src/cuda/argsort_device.cuh")];
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&watched)?;
