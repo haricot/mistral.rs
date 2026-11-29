@@ -41,6 +41,7 @@ const PACKAGES: &[Package] = &[
     Package { name: "qwen4-ple-state", source: "ple_state.cu", fast_math: false },
     Package { name: "qwen4-qsa-cache", source: "qsa_cache.cu", fast_math: false },
     Package { name: "qwen4-qsa-read", source: "qsa_read.cu", fast_math: false },
+    Package { name: "embedding-gather", source: "embedding_gather.cu", fast_math: false },
     Package { name: "hqq", source: "hqq.cu", fast_math: false },
     Package { name: "bitsandbytes", source: "bnb.cu", fast_math: false },
     Package { name: "afq-dense", source: "afq_dense.cu", fast_math: false },
@@ -495,7 +496,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
                 if !status.success(){return Err(format!("GDN recurrence packaging failed: {status}").into());}
             }
-        } else if matches!(pkg.name, "afq-dense" | "mxfp8-dense") {
+        } else if matches!(pkg.name, "afq-dense" | "mxfp8-dense" | "embedding-gather") {
             let watched = [root.join(if pkg.name == "afq-dense" { "mistralrs-quant/kernels/afq/afq_utils.cuh" } else { "mistralrs-quant/kernels/common/fp_codecs.cuh" })];
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&watched)?;
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
