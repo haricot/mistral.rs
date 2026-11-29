@@ -1,0 +1,12 @@
+# S9C.3A.1C.2A — consolidated AFQ & MXFP8 producers
+
+Producer source only. Legacy runtime calls remain unchanged at this checkpoint.
+No compile, link or GPU qualification. Do not admit these packages in a production catalogue before runtime and source gates.
+
+AFQ: 12 profiles (three dtypes times quant/dequant/QMV/QMM), one image per CC. Uniform entry switch over bit width and group retains original compile-time-specialized bodies, not dynamic per-element decoding. Packed tensor is U32 little-endian bitstream even for 3/6 bit reads. Quantize 2/4/8 only; 3/6 quantization historically takes CPU path, so strict support requires a separate explicit decision. QMM historical declarations have no observed Rust call in afq/ops.rs; producer retains the 32x32 tile for future admission, not promoted yet. Quantized output must be zero-initialized on the same stream before atomic OR (manifest read_write). No dense materialization for transposed QMV/QMM. The runtime must bound dimensions, products, allocations, alignment, grid axes, and validate bit/group pairs before selecting a profile. No GPU routed AFQ producer yet; existing routed adapter rejects AFQ and fallback requires separate review.
+
+MXFP8: 18 portable profiles (fake quantize, packed quantize, dequantize, scalar dense GEMV, two vector GEMV variants, all three dtypes). SM80+ has two additional native BF16-staged WMMA profiles for F16/BF16; absent entirely below SM80, not no-op entries. Preserves exact 448 boundary E8M0 scale choice and existing shared FP codec. Dense only; existing typed routed-quant handles routed MXFP8 independently. Vector requires rows=1, weight 4-byte alignment, K divisible by 32, K>=512; 4 warps for K<=1024, 8 otherwise. Quantize and dequantize require complete groups of 32; fresh outputs; packed output dtype F8E4M3, scale U8. WMMA only if hardware capability and matching catalogue entry admitted; portable scalar path otherwise. Runtime adapter pending.
+
+Projected additional profiles: SM61 30 / 2 images, SM80 32 / 2 images. Prior projected master 4401/562; no limits changed. These projections are not proof of fit or model admission. Compiler owned by Cudaforge, Python stages exact-CC PTX only. Header dependencies watched.
+
+Remaining: runtime adapters and strict FFI fencing, independent numerical and ABI source audit, AFQ routed coverage and scope policy, GPU and performance qualification. No closure claims.
