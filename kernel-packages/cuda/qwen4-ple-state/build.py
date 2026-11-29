@@ -26,6 +26,9 @@ def plan(cc,image=1):
             add("conv_"+mode+"_"+dt,"conv."+mode+"."+dt,
                 [t(n,dt) for n in ("normed","gated","residual","weight","state")]+full+[t("out",dt,"write")]+
                 common+[s(n) for n in ("channels","kernel","dilation","state_len")],256)
+            add("conv_stateless_"+mode+"_"+dt,"conv.stateless."+mode+"."+dt,
+                [t(n,dt) for n in ("normed","gated","residual","weight")]+full+[t("out",dt,"write")]+
+                common+[s(n) for n in ("channels","kernel","dilation","state_len")],256)
             add("conv_update_"+mode+"_"+dt,"conv.update."+mode+"."+dt,
                 [t("normed",dt)]+meta+[t("state",dt,"read_write")]+common+[s("channels"),s("state_len")],256)
     return rows

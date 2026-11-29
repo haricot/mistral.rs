@@ -131,21 +131,30 @@ __device__ void conv_body(const T *normed,const T *gated,const T *residual,const
             x=f(state[(uint64_t(slot)*channels+c)*state_len+int64_t(state_len)+j]);
         acc=fmaf(f(weight[uint64_t(c)*kernel+k]),x,acc);
     }
-    out[i]=cast<T>(f(residual[i])+f(gated[i])+acc/(1.f+__expf(-acc)));
+    out[i]=cast<T>(f(residual[i])+f(gated[i])+acc*(1.f/(1.f+__expf(-acc))));
 }
 template<class T,bool Ragged>
 __device__ void conv_update_body(const T *normed,T *state,const Layout& l,uint32_t channels,uint32_t state_len){
-    const uint64_t i=uint64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(i>=uint64_t(l.seqs)*channels)return;
-    const uint32_t s=i/channels,c=i%channels,slot=l.meta[s];uint32_t start,len;
-    if(!sequence<Ragged>(l,s,start,len)||!len||!unique_slot(l,s,slot))return;
-    T *dst=state+(uint64_t(slot)*channels+c)*state_len;
-    float next[MAX_STATE];
-    for(uint32_t j=0;j<state_len;++j){
-        const uint64_t e=uint64_t(len)+j;
-        next[j]=e<state_len?f(dst[e]):f(normed[(uint64_t(start)+e-state_len)*channels+c]);
+    const uint32_t seq=blockIdx.x;
+    if(seq>=l.seqs)return;
+    __shared__ uint32_t start,len,slot,valid;
+    if(threadIdx.x==0){
+        slot=l.meta[seq];
+        uint32_t a=0,n=0;
+        valid=sequence<Ragged>(l,seq,a,n)&&n&&unique_slot(l,seq,slot);
+        start=a;len=n;
     }
-    for(uint32_t j=0;j<state_len;++j)dst[j]=cast<T>(next[j]);
+    __syncthreads();
+    if(!valid)return;
+    for(uint32_t c=threadIdx.x;c<channels;c+=blockDim.x){
+        T *dst=state+(uint64_t(slot)*channels+c)*state_len;
+        float next[MAX_STATE];
+        for(uint32_t j=0;j<state_len;++j){
+            const uint64_t e=uint64_t(len)+j;
+            next[j]=e<state_len?f(dst[e]):f(normed[(uint64_t(start)+e-state_len)*channels+c]);
+        }
+        for(uint32_t j=0;j<state_len;++j)dst[j]=cast<T>(next[j]);
+    }
 }
 
 extern "C" __global__ void dkr_qwen4_ple_hash_rect(const uint32_t *tokens,const float *history,const int64_t *params,const uint32_t *meta,int64_t *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t hist_len,uint32_t ngram,uint32_t hpn,uint32_t heads,uint32_t eos){
@@ -218,4 +227,34 @@ extern "C" __global__ void dkr_qwen4_ple_conv_ragged_f32(const float *normed,con
 extern "C" __global__ void dkr_qwen4_ple_conv_update_ragged_f32(const float *normed,const uint32_t *meta,float *state,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t state_len){
     Layout l{meta,nullptr,nullptr,tokens_n,seqs,qlen,pool};
     conv_update_body<float,true>(normed,state,l,channels,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_rect_f16(const __half *normed,const __half *gated,const __half *residual,const __half *weight,const uint32_t *meta,__half *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,nullptr,nullptr,tokens_n,seqs,qlen,pool};
+    conv_body<__half,false>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_rect_bf16(const __nv_bfloat16 *normed,const __nv_bfloat16 *gated,const __nv_bfloat16 *residual,const __nv_bfloat16 *weight,const uint32_t *meta,__nv_bfloat16 *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,nullptr,nullptr,tokens_n,seqs,qlen,pool};
+    conv_body<__nv_bfloat16,false>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_rect_f32(const float *normed,const float *gated,const float *residual,const float *weight,const uint32_t *meta,float *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,nullptr,nullptr,tokens_n,seqs,qlen,pool};
+    conv_body<float,false>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_ragged_f16(const __half *normed,const __half *gated,const __half *residual,const __half *weight,const uint32_t *meta,const int32_t *seq,const int32_t *local,__half *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,seq,local,tokens_n,seqs,qlen,pool};
+    conv_body<__half,true>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_ragged_bf16(const __nv_bfloat16 *normed,const __nv_bfloat16 *gated,const __nv_bfloat16 *residual,const __nv_bfloat16 *weight,const uint32_t *meta,const int32_t *seq,const int32_t *local,__nv_bfloat16 *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,seq,local,tokens_n,seqs,qlen,pool};
+    conv_body<__nv_bfloat16,true>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
+}
+
+extern "C" __global__ void dkr_qwen4_ple_conv_stateless_ragged_f32(const float *normed,const float *gated,const float *residual,const float *weight,const uint32_t *meta,const int32_t *seq,const int32_t *local,float *out,uint32_t tokens_n,uint32_t seqs,uint32_t qlen,uint32_t pool,uint32_t channels,uint32_t kernel,uint32_t dilation,uint32_t state_len){
+    Layout l{meta,seq,local,tokens_n,seqs,qlen,pool};
+    conv_body<float,true>(normed,gated,residual,weight,nullptr,out,l,channels,kernel,dilation,state_len);
 }
