@@ -315,6 +315,23 @@ mod tests{
         let x=Tensor::from_vec(vec![99f32,1.,2.,3.,4.,5.,6.,99.],8,&device)?
             .to_dtype(DType::BF16)?.narrow(0,1,6)?.reshape((3,2))?;
         assert_eq!(sum(&x,1,3,dev)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,vec![9.,12.]);
+        let ids=Tensor::from_vec(vec![999u32,0,0,u32::MAX,2,1,2,999],8,&device)?;
+        let (storage,_)=ids.storage_and_layout();
+        let Storage::Cuda(storage)=&*storage else{candle_core::bail!("CUDA test storage")};
+        let view=storage.as_cuda_slice::<u32>()?.slice(1..7);
+        let (sorted,eids,total,em)=align(&view,3,3,2,4,dev)?;
+        let sorted=dev.clone_dtoh(&sorted)?;
+        let eids=dev.clone_dtoh(&eids)?;
+        assert_eq!(dev.clone_dtoh(&total)?[0],12);
+        assert_eq!(em,15);
+        for (start,mut expected) in [(0,vec![0,1]),(4,vec![4]),(8,vec![3,5])]{
+            let mut actual=sorted[start..start+expected.len()].to_vec();
+            actual.sort_unstable();expected.sort_unstable();
+            assert_eq!(actual,expected);
+            assert!(sorted[start+expected.len()..start+4].iter().all(|&x|x==6));
+        }
+        assert_eq!(eids,vec![0,1,2,-1]);
+        assert!(sorted[12..].iter().all(|&x|x==6));
         // Duplicate and invalid IDs; rank-slot priority precedes token order.
         let ids=Tensor::from_vec(vec![0u32,0,0,1,99,1,1,0],(4,2),&device)?;
         let weights=Tensor::from_vec(vec![1f32,2.,3.,4.,5.,6.,7.,8.],(4,2),&device)?;
