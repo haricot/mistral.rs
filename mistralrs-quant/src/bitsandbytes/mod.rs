@@ -7,8 +7,11 @@ use crate::{
     IsqType, QuantMethod, QuantMethodConfig, QuantizeOntoGuard, QuantizedSerde, ShardedVarBuilder,
 };
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod ffi;
+
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod dynamic;
 
 mod op;
 

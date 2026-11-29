@@ -1,6 +1,6 @@
 use candle_core::{DType, Device, Result, Shape, Tensor};
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use candle_core::{
     cuda::{
         cudarc::driver::{DevicePtr, DevicePtrMut},
@@ -13,7 +13,7 @@ use candle_core::{
 use candle_core::Storage;
 
 use candle_nn::Linear;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use half::{bf16, f16};
 use safetensors::tensor::Dtype;
 use std::{
@@ -28,17 +28,20 @@ use crate::{
     Shard, UnquantLinear, UqffReader, UqffTensor,
 };
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::utils::get_cuda_device;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use ffi::{eight_bit, four_bit, one_bit, three_bit, two_bit};
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod ffi;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod bitpack_ffi;
+
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod dynamic;
 
 mod hqq_op;
 
@@ -55,7 +58,7 @@ const HQQ4_LOW_MASK: u8 = 0x0f;
 const HQQ4_HIGH_MULTIPLIER: f32 = 1.0 / 16.0;
 const HQQ4_LOW_MULTIPLIER: f32 = 1.0;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 macro_rules! dequant_for_dtype {
     ($this:expr, w=$wq_t:ty, sz=$scale_t:ty, $dtype:ident, pack=$pack:expr, $dev:expr, $bit_thing:ident, $postfix:tt) => {{
         paste::paste! {
@@ -161,6 +164,12 @@ impl HqqBits {
 
                 #[cfg(feature = "cuda")]
                 if device.is_cuda() {
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    {
+                        return dynamic::pack(&wq, 8);
+                    }
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
+                    {
                     // Use CUDA kernel for 8-bit (which is essentially a copy)
                     let dev = get_cuda_device(&wq)?;
                     let wq = wq.to_dtype(DType::U8)?;
@@ -192,6 +201,8 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
+                
+                    }
                 }
 
                 #[cfg(feature = "metal")]
@@ -244,6 +255,12 @@ impl HqqBits {
 
                 #[cfg(feature = "cuda")]
                 if device.is_cuda() {
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    {
+                        return dynamic::pack(&wq_in, 4);
+                    }
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
+                    {
                     // Use CUDA kernel for 4-bit packing
                     let dev = get_cuda_device(&wq_in)?;
                     let wq = wq_in.to_dtype(DType::U8)?;
@@ -277,6 +294,8 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
+                
+                    }
                 }
 
                 #[cfg(feature = "metal")]
@@ -338,6 +357,12 @@ impl HqqBits {
 
                 #[cfg(feature = "cuda")]
                 if device.is_cuda() {
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    {
+                        return dynamic::pack(&wq_in, 2);
+                    }
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
+                    {
                     // Use CUDA kernel for 2-bit packing
                     let dev = get_cuda_device(&wq_in)?;
                     let wq = wq_in.to_dtype(DType::U8)?;
@@ -371,6 +396,8 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     Ok(Tensor::from((storage, output_shape)))
+                
+                    }
                 } else {
                     // CPU fallback
                     let wq = wq_in.to_dtype(DType::U8)?;
@@ -415,6 +442,12 @@ impl HqqBits {
 
                 #[cfg(feature = "cuda")]
                 if device.is_cuda() {
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    {
+                        return dynamic::pack(&wq, 3);
+                    }
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
+                    {
                     // Use CUDA kernel for efficient 3-bit packing
                     let dev = get_cuda_device(&wq)?;
                     let (wq_storage, _) = wq.storage_and_layout();
@@ -447,6 +480,8 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     return Ok(Tensor::from((storage, output_shape)));
+                
+                    }
                 }
 
                 // CPU fallback implementation
@@ -487,6 +522,12 @@ impl HqqBits {
 
                 #[cfg(feature = "cuda")]
                 if device.is_cuda() {
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    {
+                        return dynamic::pack(&wq_in, 1);
+                    }
+                    #[cfg(not(feature = "dkr-static-closure-probe"))]
+                    {
                     // Use CUDA kernel for 1-bit packing
                     let dev = get_cuda_device(&wq_in)?;
                     let wq = wq_in.to_dtype(DType::U8)?;
@@ -520,6 +561,8 @@ impl HqqBits {
                     let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
                     let storage = Storage::Cuda(storage);
                     Ok(Tensor::from((storage, output_shape)))
+                
+                    }
                 } else {
                     // CPU fallback
                     let wq = wq_in.to_dtype(DType::U8)?;
@@ -879,7 +922,18 @@ impl HqqLayer {
         }
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn dequantize_cuda(&self) -> Result<Tensor> {
+        if self.cfg.axis as usize != 0 {
+            candle_core::bail!("CUDA HQQ dequantization requires axis == 0");
+        }
+        let bits=self.cfg.bits as usize;
+        let inner=dynamic::dequantize(&self.w_q,&self.scales,&self.zeros,bits)?;
+        let inner=if bits==3 {inner.narrow(0,0,self.cfg.group_size.into())?}else{inner};
+        inner.reshape(&self.w_shape)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn dequantize_cuda(&self) -> Result<Tensor> {
         match (self.scales.dtype(), self.zeros.dtype()) {
             (DType::F16, DType::F16) | (DType::BF16, DType::BF16) | (DType::F32, DType::F32) => (),

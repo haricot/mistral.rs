@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use candle_core::cuda::{
     cudarc::driver::{sys::CUstream, CudaSlice, DeviceRepr, ValidAsZeroBits},
     CudaDevice,
@@ -12,7 +12,7 @@ use candle_core::{
     backend::BackendStorage, CpuStorage, CustomOp3, Result, Shape, Tensor, WithDType,
 };
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::bitsandbytes::ffi;
 
 use super::{BnbDType, BnbQuantType};
@@ -199,7 +199,7 @@ impl DequantizeOp {
         }
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn dispatch_cuda_kernel<T: WithDType + DeviceRepr + ValidAsZeroBits>(
         &self,
         input: &CudaSlice<u8>,
@@ -290,7 +290,21 @@ impl CustomOp3 for DequantizeOp {
         }
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(
+        &self,
+        input_s: &candle_core::CudaStorage,
+        input_l: &candle_core::Layout,
+        absmax_s: &candle_core::CudaStorage,
+        absmax_l: &candle_core::Layout,
+        code_s: &candle_core::CudaStorage,
+        code_l: &candle_core::Layout,
+    ) -> Result<(candle_core::CudaStorage, Shape)> {
+        super::dynamic::dequantize(input_s,input_l,absmax_s,absmax_l,code_s,code_l,
+            &self.shape,self.blocksize,self.quant_ty,self.out_ty.into())
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         input_s: &candle_core::CudaStorage,

@@ -25,7 +25,7 @@ pub(super) fn activation(d:DType)->Result<&'static str>{match d{
 }}
 fn element(d:DType)->Result<ElementType>{match d{
     DType::F32=>Ok(ElementType::F32),DType::F16=>Ok(ElementType::F16),DType::BF16=>Ok(ElementType::Bf16),
-    DType::U32=>Ok(ElementType::U32),DType::U8=>Ok(ElementType::U8),DType::F8E4M3=>Ok(ElementType::Fp8E4m3),
+    DType::I32=>Ok(ElementType::I32),DType::U32=>Ok(ElementType::U32),DType::U8=>Ok(ElementType::U8),DType::F8E4M3=>Ok(ElementType::Fp8E4m3),
     _=>candle_core::bail!("typed quant storage dtype {d:?}"),
 }}
 pub(super) fn check(t:&Tensor,device:&Device,dt:DType,shape:&[usize])->Result<()>{
@@ -56,8 +56,15 @@ impl Output{
 struct Key{family:&'static str,op:&'static str,dt:DType,grid:[u32;3],block:[u32;3],
     bindings:[Option<Binding>;8],scalars:[Option<&'static str>;8]}
 thread_local!{static PLANS:RefCell<LaunchPlanCache<Key,PrevalidatedLaunchPlan>>=RefCell::new(LaunchPlanCache::new());}
+fn profile_tag(family:&str,op:&str,dt:DType)->Result<&'static str>{
+    if family=="hqq" && op=="pack" {
+        return match dt {DType::U8=>Ok("u8"),DType::U32=>Ok("u32"),
+            _=>candle_core::bail!("HQQ pack input dtype")};
+    }
+    activation(dt)
+}
 fn prepare(key:Key,device:&Device)->Result<PrevalidatedLaunchPlan>{
-    let tag=activation(key.dt)?;
+    let tag=profile_tag(key.family,key.op,key.dt)?;
     let entry=format!("dkr_{}_{}_{}",key.family,key.op,tag);
     let mut params=Vec::new();let mut args=Vec::new();
     for b in key.bindings.into_iter().flatten(){params.push(b.parameter());args.push(b.argument());}
@@ -96,7 +103,7 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
     if inputs.len()+outputs.len()>8||scalars.len()>8||grid.contains(&0)||grid[0]>i32::MAX as u32||grid[1]>65535||grid[2]>65535{
         candle_core::bail!("typed quant launch geometry")
     }
-    activation(dt)?;
+    profile_tag(family,op,dt)?;
     let dev=device.as_cuda_device()?;let stream=dev.cuda_stream();
     stream.context().bind_to_thread().map_err(err)?;
     let mut key=Key{family,op,dt,grid,block,bindings:[None;8],scalars:[None;8]};
@@ -124,7 +131,7 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
         }}}
         ptrs.push(match storage.dtype(){
             DType::F32=>read!(f32),DType::F16=>read!(half::f16),DType::BF16=>read!(half::bf16),
-            DType::U32=>read!(u32),DType::U8=>read!(u8),DType::F8E4M3=>read!(float8::F8E4M3),
+            DType::I32=>read!(i32),DType::U32=>read!(u32),DType::U8=>read!(u8),DType::F8E4M3=>read!(float8::F8E4M3),
             _=>candle_core::bail!("typed quant unsupported input"),
         });
     }
@@ -134,7 +141,7 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
         macro_rules! alloc{($ty:ty)=>{CudaStorage::wrap_cuda_slice(unsafe{dev.alloc::<$ty>(n)}?,dev.clone())}}
         result.push(match o.dtype{
             DType::U32 if o.zero=>CudaStorage::wrap_cuda_slice(dev.alloc_zeros::<u32>(n)?,dev.clone()),
-            DType::U32=>alloc!(u32),DType::U8=>alloc!(u8),DType::F8E4M3=>alloc!(float8::F8E4M3),
+            DType::I32=>alloc!(i32),DType::U32=>alloc!(u32),DType::U8=>alloc!(u8),DType::F8E4M3=>alloc!(float8::F8E4M3),
             DType::F32=>alloc!(f32),DType::F16=>alloc!(half::f16),DType::BF16=>alloc!(half::bf16),
             _=>candle_core::bail!("typed quant unsupported output"),
         });
@@ -149,7 +156,7 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
                 out_guards.push(g);p
             }}}
             ptrs.push(match o.dtype{
-                DType::U32=>write!(u32),DType::U8=>write!(u8),DType::F8E4M3=>write!(float8::F8E4M3),
+                DType::I32=>write!(i32),DType::U32=>write!(u32),DType::U8=>write!(u8),DType::F8E4M3=>write!(float8::F8E4M3),
                 DType::F32=>write!(f32),DType::F16=>write!(half::f16),DType::BF16=>write!(half::bf16),
                 _=>unreachable!(),
             });
