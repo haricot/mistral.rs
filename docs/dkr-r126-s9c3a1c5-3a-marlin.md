@@ -7,3 +7,7 @@ Runtime integration remains gated. The old host selector uses per-device SM coun
 ## Repack runtime
 
 The strict repack adapter uses 12 exact profiles, same-device/stream guards, checked shapes, exact 16x64 tiling, 16-byte effective-address alignment and checked aggregate byte budget. Permutation is optional for GPTQ and must be a bijection; a private copy is uploaded at preparation. AWQ rejects permutations rather than silently ignoring them. One K tile per CTA, dynamic shared sizes exactly derived from the eight pipeline stages, all under the default 48 KiB limit. Existing typed launcher cache key includes shared size; non-Marlin calls retain zero dynamic shared. A missing catalog profile is an error, never a fake kernel. The existing model loader is deliberately not switched to Marlin yet (legacy HAVE_MARLIN_KERNELS remains until GEMM closure); direct adapter tests are staged for the eventual GPU qualification.
+
+## Source gate
+
+Cumulative closure of two repack declarations (21 residual, 19 custom and 2 vendor); the four GEMM FFI remain review candidates. Independent manifest matrix, native shard/signature match, exact device-only extraction comparison, repack inverse-layout oracle and architecture checks. GPU fixture staged for all twelve repack variants, including reverse permutation and multiple 16x64 tiles; no execution. SM61 master projection remains 4523 logical / 571 physical. SM80 adds 144 logical / five physical (not a qualified master scope). The GEMM producer set is not a launch authorization.

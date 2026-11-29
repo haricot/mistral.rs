@@ -187,9 +187,9 @@ def self_test():
         else:raise AssertionError("invalid catalogue admitted")
     print(f"DKR_R126_S9C3A1B3D_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False):
-    prior=previous(root,qsa_read_closed=True,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed,gptq_gemm_closed=gptq_gemm_closed)
-    expected_review=23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else 51))
+def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False, marlin_repack_closed=False):
+    prior=previous(root,qsa_read_closed=True,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed,gptq_gemm_closed=gptq_gemm_closed,marlin_repack_closed=marlin_repack_closed)
+    expected_review=21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else 51))
     require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==expected_review,
             "QSA read residual closure")
     build=module(root/PKG/"build.py")

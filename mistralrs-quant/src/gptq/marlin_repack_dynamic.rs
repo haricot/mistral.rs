@@ -81,4 +81,62 @@ mod tests{
         assert!(validate_perm(&[2,0],3).is_err());
         Ok(())
     }
+    #[test]
+    fn typed_marlin_repack_all_variants()->Result<()>{
+        use candle_core::cuda::cudarc::driver::sys::CUdevice_attribute;
+        let dev=Device::new_cuda_with_stream(0)?;
+        let stream=dev.as_cuda_device()?.cuda_stream();
+        let context=stream.context();
+        let major=context.attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).map_err(q::err)?;
+        if major<8{return Ok(())} // hardware test, not production admission
+        let (k,n)=(32usize,128usize);
+        for bits in [4usize,8]{
+            let pack=32/bits;let mask=(1u32<<bits)-1;
+            let undo:&[usize]=if bits==4{&[0,4,1,5,2,6,3,7]}else{&[0,2,1,3]};
+            let value=|r:usize,c:usize|((r*17+c*11+r*c+3) as u32)&mask;
+            for (awq,permuted) in [(false,false),(false,true),(true,false)]{
+                let shape=if awq{(k,n/pack)}else{(k/pack,n)};
+                let mut packed=vec![0u32;k*n/pack];
+                for r in 0..k{for c in 0..n{
+                    let (word,shift)=if awq{(r*(n/pack)+c/pack,undo[c%pack]*bits)}
+                        else{(r/pack*n+c,(r%pack)*bits)};
+                    packed[word]|=value(r,c)<<shift;
+                }}
+                let perm=(0..k).rev().map(|r|r as u32).collect::<Vec<_>>();
+                let p=if permuted{Some(Tensor::from_vec(perm.clone(),k,&dev)?)}else{None};
+                let mut want=vec![0u32;k*n/pack];
+                let tile_words=16*64/pack;
+                for kt in 0..k/16{for nt in 0..n/64{for lane in 0..32{for warp in 0..4{
+                    let row=(lane%4)*2;
+                    let col=warp*16+lane/4;
+                    let mut vals=[0u32;8];
+                    for j in 0..4{
+                        let r=kt*16+row+[0,1,8,9][j];
+                        let r=if permuted{perm[r] as usize}else{r};
+                        vals[j]=value(r,nt*64+col);
+                        vals[4+j]=value(r,nt*64+col+8);
+                    }
+                    let base=(kt*(n/64)+nt)*tile_words;
+                    if bits==4{
+                        let order=[0,2,4,6,1,3,5,7];
+                        want[base+lane*4+warp]=order.iter().enumerate().fold(0,|w,(i,&j)|w|(vals[j]<<(i*4)));
+                    }else{
+                        for pair in 0..2{
+                            let order=[0,2,1,3];
+                            want[base+lane*8+warp*2+pair]=order.iter().enumerate().fold(0,|w,(i,&j)|w|(vals[pair*4+j]<<(i*8)));
+                        }
+                    }
+                }}}}
+                for dtype in [DType::I32,DType::U32]{
+                    let t=if dtype==DType::I32{Tensor::from_vec(packed.iter().map(|&v|v as i32).collect::<Vec<_>>(),shape,&dev)?}
+                        else{Tensor::from_vec(packed.clone(),shape,&dev)?};
+                    let got=repack(&t,p.as_ref(),k,bits as i32,awq)?.flatten_all()?;
+                    let raw=if dtype==DType::I32{got.to_vec1::<i32>()?.into_iter().map(|v|v as u32).collect::<Vec<_>>()}
+                        else{got.to_vec1::<u32>()?};
+                    assert_eq!(raw,want,"Marlin repack bits={bits} AWQ={awq} perm={permuted} dtype={dtype:?}");
+                }
+            }
+        }
+        Ok(())
+    }
 }

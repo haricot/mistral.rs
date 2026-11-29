@@ -207,16 +207,17 @@ def self_test():
             else:raise AssertionError("invalid direct GEMM profile admitted")
     print(f"DKR_R126_S9C3A1C5_2_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,gptq_gemm_closed=True)
-    require(prior["review_remaining"]==23 and prior["custom_remaining"]==21,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==23,"inventory drift")
+def audit(root,marlin_repack_closed=False):
+    prior=previous(root,gptq_gemm_closed=True,marlin_repack_closed=marlin_repack_closed)
+    expected_review=21 if marlin_repack_closed else 23
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"gptq/ffi.rs"
     declarations=[x for x in r["extern_inventory"] if x["path"]==path]
     require(len(declarations)==4 and {x["name"] for x in declarations}==CLOSED and
             all(x["classification"]=="local_cfg_excluded" for x in declarations),"GPTQ FFI complete local fences")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
-    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==6,"Marlin remains open")
+    require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==(4 if marlin_repack_closed else 6),"Marlin residual partition")
     source=(root/PKG/"gptq_gemm.cu").read_text();build=module(root/PKG/"build.py");plans={}
     legacy=(root/"mistralrs-quant/kernels/gptq/q_gemm.cu").read_text()
     legacy_math(source,legacy)
@@ -252,7 +253,7 @@ def audit(root):
             'pkg.name == "gptq-gemm"' in builder and all(h in builder for h in ("qdq_2.cuh","qdq_3.cuh","qdq_4.cuh","qdq_8.cuh","qdq_util.cuh","compat.cuh","matrix_view.cuh")),
             "Cudaforge watched headers")
     return dict(schema="dkr.r126.s9c3a1c5.2.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=2,review_remaining=23,custom_remaining=21,vendor_pending_link=2,
+        guarded_symbols=2,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=6,profiles_added_sm80=6,images_added=1,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+6,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],
