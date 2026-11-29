@@ -207,7 +207,7 @@ def audit(root):
     ops=(root/QUANT/"cuda.rs").read_text()
     for name,n in (("align",1),("act",2),("sum",1),("capacity",1)):
         require(ops.count("super::typed_cuda::"+name+"(")==n,"strict dispatch "+name)
-    typed=(root/QUANT/"typed_cuda.rs").read_text()
+    typed=(root/QUANT/"typed_cuda.rs").read_text().split("#[cfg(test)]",1)[0]
     for marker in ("p.manifest.arguments!=params","p.manifest.entry!=entry","prevalidate_launch_with_default_shared",
                    "LaunchPlanCache<Key,PrevalidatedLaunchPlan>","l.start_offset()","Arc::ptr_eq",
                    "Align::new(tokens,experts,topk,block)","ids.len()<g.routes as usize",
