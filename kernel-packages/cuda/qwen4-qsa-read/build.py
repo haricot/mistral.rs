@@ -53,9 +53,9 @@ def main():
     elif a.json_out:
         a.json_out.parent.mkdir(parents=True,exist_ok=True)
         with a.json_out.open("x") as f:
-            json.dump(dict(profiles=rows,physical_manifests=1,compilation=False,link_qualified=False,runtime_integrated=False),f,indent=2)
+            json.dump(dict(profiles=rows,physical_manifests=1,compilation=False,link_qualified=False,runtime_source_staged=True,runtime_qualified=False),f,indent=2)
             f.write("\n")
-        print(f"DKR_R126_S9C3A1B3D_PRODUCER_PLAN=COMPLETE cc={a.cc} images=1 profiles={len(rows)} compilation=false runtime_integrated=false")
+        print(f"DKR_R126_S9C3A1B3D_PRODUCER_PLAN=COMPLETE cc={a.cc} images=1 profiles={len(rows)} compilation=false runtime_source_staged=true runtime_qualified=false")
     elif a.image==1 and a.output and a.ptx_file:
         stage(a.output/f"sm{a.cc}"/"qwen4-qsa-read"/"image-01",a.cc,rows,a.ptx_file.read_bytes())
     else:p.error("specify --self-test, --json-out or --image 1 --output --ptx-file")

@@ -30,7 +30,7 @@ fn dtype(d:DType)->Result<ElementType>{
 }
 fn activation_tag(d:ElementType)->Result<&'static str>{
     match d{ElementType::F16=>Ok("f16"),ElementType::Bf16=>Ok("bf16"),ElementType::F32=>Ok("f32"),
-        _=>candle_core::bail!("QSA convolution requires float activation")}
+        _=>candle_core::bail!("QSA read requires float activation")}
 }
 fn budget(parts:impl IntoIterator<Item=(usize,ElementType)>)->Result<()>{
     let mut total=0usize;
@@ -226,7 +226,7 @@ fn u32_meta(t:&Tensor,device:&Device,shape:&[usize])->Result<Tensor>{
         candle_core::bail!("QSA invalid 32-bit paged metadata")
     }
     // Same physical bits for valid nonnegative values. Negative I32 values
-    // become out-of-range U32 values and are rejected by the resolver.
+    // become out-of-range U32 values and are rejected by the resolver or consumer.
     t.to_dtype(DType::U32)?.contiguous()
 }
 
@@ -312,7 +312,7 @@ pub(super) fn select(q:&Tensor,keys:&Tensor,layout:&TokenLayout,paged:&PagedView
     let selected=packed.narrow(0,0,selected_count)?.reshape((n,shape.topk))?;
     // Separate allocations for the two returned operands: avoid reentrant
     // storage read locks in the subsequent sparse attention launch.
-    let counts=packed.narrow(0,selected_count,n)?.copy()?;
+    let counts=packed.narrow(0,selected_count,n)?.force_contiguous()?;
     Ok((selected,counts))
 }
 

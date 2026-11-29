@@ -1,6 +1,6 @@
 # S9C.3A.1B.3D — Typed QSA Selection & Sparse Attention (producer candidate)
 
-Status: producer and strict Rust adapter staged at source level. The two legacy declarations and calls are fenced under dkr-static-closure-probe. No claim of compilation, link qualification or GPU parity; cumulative audit pending. Do not select this package in a production catalogue yet.
+Status: producer and strict Rust adapter staged at source level. The two legacy declarations and calls are fenced under dkr-static-closure-probe. No claim of compilation, link qualification or GPU parity; cumulative audit staged, not yet executed. Do not select this package in a production catalogue yet.
 
 One image, 17 profiles per target CC: rect/ragged token route, F16/BF16 direct/staged scoring, shared F32 radix top-k, F16/BF16 dense/sparse direct/split attention, F16/BF16 split reduction. Existing CUB stable compaction and four-warp grouped online softmax retained. Cudaforge registered without fast_math; Python verifies and stages only. Staged scoring copies two scalar elements instead of assuming 4-byte view alignment. All public tensor pointers are non-null; internal nullable operands are compile-time mode choices.
 
@@ -12,4 +12,6 @@ Contract implemented by the Rust adapter:
 
 The strict route bypasses cuTile even if explicitly combined with the probe; non-strict cuTile is unchanged. The score scratch is zero-initialized, and counts are copied out of the packed selection to separate storage. These add cost; benchmark on SM61 before promotion. The aggregate budget conservatively includes copies.
 
-Remaining: independent oracle and cumulative audit, catalogue budget reconciliation (previous master projection 4384 logical/561 physical exceeds active 4096/512). Do not increase limits or treat producer plan as closure.
+Remaining: run independent oracle and cumulative audit; catalogue budget reconciliation (master projection 4401 logical/562 physical exceeds active 4096/512 by 305/50 before consolidation). Do not increase limits or treat producer plan as closure. The new cumulative gate calls the preceding cache gate with the exact two successor fences enabled. Previous tranche's stand-alone audit describes its historical residual inventory. The CPU oracle verifies radix ties, causal tail, physical layout bijections and stable split softmax; it does not execute CUDA or establish F16/BF16 kernel parity.
+
+Validation: qwen4-qsa-read/build.py --cc 61 --self-test, --cc 80 --self-test, --cc 61 --json-out a new path; tools/dkr_r126_s9c3a1b3d_audit.py --self-test and --source-root ROOT --json-out a new path.

@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
+def audit(root, qsa_read_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -266,10 +266,20 @@ def audit(root):
     hits=check_guards(r["extern_inventory"],r["qualified_ffi_inventory"])
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
     require(not any(remaining_kind(x) is not None for x in remain),"group A residual")
-    require(len(remain)==r["review_candidates"]==53,"workspace residual partition")
+    expected_review=51 if qsa_read_closed else 53
+    expected_residual=set() if qsa_read_closed else RESIDUAL
+    require(len(remain)==r["review_candidates"]==expected_review,"workspace residual partition")
     core=[x for x in remain if x["path"].startswith(CORE)]
-    require(len(core)==2 and all(x["path"]==FAMILY for x in core)
-            and {x["name"] for x in core}==RESIDUAL,"QSA residual partition")
+    require(len(core)==len(expected_residual) and all(x["path"]==FAMILY for x in core)
+            and {x["name"] for x in core}==expected_residual,"QSA residual partition")
+    if qsa_read_closed:
+        closed=[x for x in r["extern_inventory"] if x["path"]==FAMILY and x["name"] in RESIDUAL]
+        require(len(closed)==2 and {x["name"] for x in closed}==RESIDUAL and
+                all(x["classification"]=="local_cfg_excluded" for x in closed),"successor declaration fences")
+        refs=[x for x in r["qualified_ffi_inventory"] if x["module"]=="ffi" and x["name"] in RESIDUAL
+              and x["site"].startswith("mistralrs-core/") and x["scope"]=="library_source"]
+        require(len(refs)==2 and {x["name"] for x in refs}==RESIDUAL and
+                all(x["guard"] and x["site"].startswith(FAMILY+":") for x in refs),"successor call fences")
     require(len(BLOCK_GAP)==6,"unsupported FP8 ledger drift")
     package=root/"kernel-packages/cuda/qwen4-qsa-cache";build=module(package/"build.py")
     old=[(module(root/"kernel-packages/cuda"/name/"build.py"),check)
@@ -313,14 +323,14 @@ def audit(root):
         require(marker in source,"QSA cache kernel marker "+marker)
     require("<<<" not in source and "cudaStream_t" not in source,"static launcher reintroduced")
     return dict(schema="dkr.r126.s9c3a1b3c.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-                guarded=2,guarded_qualified_refs=hits,group_a_remaining=0,group_b_remaining=2,review_remaining=53,
-                remaining_families=r["review_families"],remaining_qwen4_symbols=sorted(RESIDUAL),
+                guarded=2,guarded_qualified_refs=hits,group_a_remaining=0,group_b_remaining=len(expected_residual),review_remaining=expected_review,
+                remaining_families=r["review_families"],remaining_qwen4_symbols=sorted(expected_residual),
                 explicit_unsupported_previous=6,unsupported_symbols=sorted(BLOCK_GAP),
                 plans=plans,profiles_added=7,images_added=1,projected_master_logical=4384,projected_master_physical_upper=561,
                 active_limits=dict(logical=4096,physical=512),model_scope_fit_proven=False,
                 candle_inplace_write_lock=True,paged_bounds=True,duplicate_destination_writes=False,
                 scratch_scales_with_tokens=True,raw_aux_preserved=True,reopen_oracle=True,
-                qsa_cache_migrated=True,qsa_attention_migrated=False,compilation=False,link_qualified=False,
+                qsa_cache_migrated=True,qsa_attention_migrated=qsa_read_closed,compilation=False,link_qualified=False,
                 numeric_qualified=False,full_closure=False)
 
 def main():
