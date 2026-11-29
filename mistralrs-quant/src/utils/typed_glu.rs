@@ -221,13 +221,16 @@ fn execute(a:&CudaStorage,b:Option<&CudaStorage>,g:Geometry,activation:Activatio
                 let (op,_og)=out.device_ptr_mut(&stream);
                 PLANS.with(|cache|cache.borrow_mut().with_plan(key,&device,||prepare(&device,key),|plan|{
                     unsafe{plan.with_prevalidated_launch(|func,cfg|{
+                        let (act,alpha,limit)=match activation{
+                            Activation::Plain(v)=>(v as i32,0f32,0f32),
+                            Activation::Gptoss{alpha,limit}=>(0,alpha,limit),
+                        };
                         let mut l=stream.launch_builder(func);
                         l.arg(&ap).arg(&bp).arg(&op).arg(&g.rows).arg(&g.cols)
                          .arg(&g.gate.pitch).arg(&g.up.pitch).arg(&g.gate.step).arg(&g.up.step);
-                        let act;let alpha;let limit;
                         match activation{
-                            Activation::Plain(v)=>{act=v as i32;l.arg(&act);}
-                            Activation::Gptoss{alpha:a,limit:b}=>{alpha=a;limit=b;l.arg(&alpha).arg(&limit);}
+                            Activation::Plain(_)=>{l.arg(&act);}
+                            Activation::Gptoss{..}=>{l.arg(&alpha).arg(&limit);}
                         }
                         l.launch(cfg)?;Ok(())
                     })}.map_err(err)
@@ -346,8 +349,20 @@ mod tests{
             let inter=Tensor::stack(&[&a,&b],2)?;
             let x=gptoss_swiglu_fused(&a,&b,1.702,7.)?;
             let y=gptoss_swiglu_interleaved(&inter,4,1.702,7.)?;
-            assert_eq!(x.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,
-                       y.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?);
+            let actual=x.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            assert_eq!(actual,y.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?);
+            let av=a.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            let bv=b.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            for ((g,u),out) in av.into_iter().zip(bv).zip(actual){
+                let g=g.min(7.);let u=u.clamp(-7.,7.);
+                let reference=(u+1.)*g/(1.+(-g*1.702).exp());
+                let reference=match dt{
+                    DType::F16=>half::f16::from_f32(reference).to_f32(),
+                    DType::BF16=>half::bf16::from_f32(reference).to_f32(),
+                    _=>reference,
+                };
+                assert!((out-reference).abs()<=0.016*reference.abs().max(1.));
+            }
         }
         let x=Tensor::ones((3,256),DType::BF16,&dev)?;
         let a=x.narrow(1,0,128)?;let b=x.narrow(1,128,128)?;
