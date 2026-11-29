@@ -149,9 +149,9 @@ def self_test():
             else:raise AssertionError("invalid signature admitted")
     print(f"DKR_R126_S9C3A1C4_1_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,embedding_pack_closed=False):
-    prior=previous(root,embedding_gather_closed=True,embedding_pack_closed=embedding_pack_closed)
-    expected_review=28 if embedding_pack_closed else 29
+def audit(root,embedding_pack_closed=False, mapped_memory_closed=False):
+    prior=previous(root,embedding_gather_closed=True,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed)
+    expected_review=27 if mapped_memory_closed else 28 if embedding_pack_closed else 29
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root)
     require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
@@ -160,7 +160,7 @@ def audit(root,embedding_pack_closed=False):
     require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and closed[0]["classification"]=="module_cfg_excluded" and
             path in r["module_exclusions"],"exact legacy gather fence")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
-    expected={"mapped_memory_prefault"} if embedding_pack_closed else {"mistralrs_pack_embedding_rows","mapped_memory_prefault"}
+    expected=set() if mapped_memory_closed else {"mapped_memory_prefault"} if embedding_pack_closed else {"mistralrs_pack_embedding_rows","mapped_memory_prefault"}
     require({x["name"] for x in remain if x["path"] in (Q+"embedding/packing.rs",Q+"cuda_memory.rs")}==
             expected,"C.4 residual partition")
     if embedding_pack_closed:
@@ -201,7 +201,7 @@ def audit(root,embedding_pack_closed=False):
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior["explicit_unsupported_new"],
         explicit_unsupported_new=["mapped AFQ auxiliary storage","non-vector-safe non-FP8 group","implicit CUDA host fallback",
             "resident byte spans over existing tensor limit"],
-        mapped_lifetime_preserved=True,raw_offsets_checked=True,vector_scalar_preserved=True,packing_migrated=embedding_pack_closed,prefault_migrated=False,
+        mapped_lifetime_preserved=True,raw_offsets_checked=True,vector_scalar_preserved=True,packing_migrated=embedding_pack_closed,prefault_migrated=mapped_memory_closed,
         oracle_cases=oracle(),model_scope_fit_proven=False,compilation=False,link_qualified=False,numeric_qualified=False,full_closure=False)
 
 def main():
