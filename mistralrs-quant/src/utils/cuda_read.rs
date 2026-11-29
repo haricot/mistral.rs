@@ -48,6 +48,38 @@ impl<'a> CudaReadView<'a> {
         })
     }
 
+    // Byte-span checked view for typed encoded rows. The allocation remains
+    // owned by Candle and the returned guard records usage on the launch stream.
+    #[cfg(feature = "dkr-static-closure-probe")]
+    pub(crate) fn read_checked_bytes<'b>(
+        &'b self, stream: &'b CudaStream, bytes: usize,
+    ) -> Result<(u64, SyncOnDrop<'b>)> {
+        use candle_core::cuda::cudarc::driver::DeviceSlice;
+        let Storage::Cuda(storage) = &*self.storage else { unreachable!() };
+        macro_rules! read {
+            ($ty:ty) => {{
+                let slice=storage.as_cuda_slice::<$ty>()?;
+                let width=std::mem::size_of::<$ty>();
+                if slice.stream().context().cu_ctx()!=stream.context().cu_ctx() ||
+                    self.offset.checked_mul(width).and_then(|start|start.checked_add(bytes))
+                    .zip(slice.len().checked_mul(width)).is_none_or(|(end,len)|end>len) {
+                    candle_core::bail!("embedding raw view exceeds allocation or context");
+                }
+                let (ptr,guard)=slice_ptr_on_stream(slice,self.offset,stream);
+                if ptr==0 || ptr.checked_add(u64::try_from(bytes).map_err(candle_core::Error::wrap)?).is_none(){
+                    candle_core::bail!("embedding raw pointer span invalid");
+                }
+                (ptr,guard)
+            }};
+        }
+        Ok(match self.storage.dtype(){
+            DType::U8=>read!(u8),DType::U32=>read!(u32),DType::I32=>read!(i32),DType::I64=>read!(i64),
+            DType::F32=>read!(f32),DType::F16=>read!(half::f16),DType::BF16=>read!(half::bf16),
+            DType::F8E4M3=>read!(float8::F8E4M3),
+            dt=>candle_core::bail!("unsupported embedding raw dtype {dt:?}"),
+        })
+    }
+
     pub(crate) fn read_optional<'b>(
         view: Option<&'b Self>,
         stream: &'b CudaStream,

@@ -8,7 +8,10 @@ use candle_core::{
 };
 use float8::F8E4M3;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+mod cuda;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "cuda_dynamic.rs"]
 mod cuda;
 #[cfg(feature = "metal")]
 mod metal;
@@ -646,6 +649,10 @@ impl<'a> EmbeddingTable<'a> {
         if device.is_cuda() && self.gathers_on(&device) {
             let ids = ids.to_device(&device)?;
             return cuda::gather(self, &ids, out)?.reshape(shape);
+        }
+        #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+        if device.is_cuda() {
+            candle_core::bail!("DKR_STATIC_CLOSURE: embedding CUDA storage not admitted; use explicit gather_staged for host rows");
         }
         #[cfg(feature = "metal")]
         if device.is_metal() && matches!(self.storage, TableStorage::Device { .. }) {
