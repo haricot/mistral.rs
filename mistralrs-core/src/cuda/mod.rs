@@ -63,6 +63,8 @@ pub(crate) mod input_packing;
 pub mod moe;
 #[cfg(feature = "cuda")]
 pub(crate) mod preload;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod qwen4_ple_gate_dynamic;
 #[cfg(feature = "cuda")]
 pub(crate) mod qwen4_exp;
 #[cfg(feature = "cuda")]

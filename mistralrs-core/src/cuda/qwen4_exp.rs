@@ -81,6 +81,7 @@ mod ffi {
             n_selected: *mut i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_ple_gate(
             key: *const c_void,
             hidden_states: *const c_void,
@@ -428,6 +429,19 @@ pub(crate) struct PleGateWeights<'a> {
 }
 
 /// Returns `(gated, gated_normed)`, both `[tokens, hc * hidden]`.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn ple_gate(
+    key: &Tensor,
+    hidden_states: &Tensor,
+    value: &Tensor,
+    weights: PleGateWeights<'_>,
+    hc: usize,
+    eps: f64,
+) -> Result<(Tensor, Tensor)> {
+    super::qwen4_ple_gate_dynamic::run(key, hidden_states, value, weights, hc, eps)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn ple_gate(
     key: &Tensor,
     hidden_states: &Tensor,
