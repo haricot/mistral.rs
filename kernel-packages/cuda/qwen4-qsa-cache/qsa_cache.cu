@@ -56,7 +56,8 @@ __device__ void resolve(const uint32_t *tables,const uint32_t *kv,
         if(s>=seqs)return;
         start=s*qlen;n=qlen;
     }
-    if(start>tokens||n>tokens-start||l>=n||uint64_t(start)+l!=i||kv[s]<n)return;
+    if(start>tokens||n>tokens-start||l>=n||uint64_t(start)+l!=i||kv[s]<n||
+       kv[s]>0x7fffffffu||uint64_t(kv[s])>uint64_t(table_width)*page_size)return;
     const uint64_t end=uint64_t(kv[s])-n+l+1;
     if(end<ratio||end%ratio)return;
     const uint64_t pos=end-ratio,page=pos/page_size,offset=pos%page_size;

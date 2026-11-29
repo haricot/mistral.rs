@@ -117,6 +117,7 @@ mod ffi {
             dtype: i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_qsa_aux_write(
             raw_key: *const c_void,
             cos: *const c_void,
@@ -130,6 +131,7 @@ mod ffi {
             dtype: i32,
             stream: i64,
         );
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub(super) fn qwen4_qsa_finalize(
             aux: *const c_void,
             block_keys: *mut c_void,
@@ -555,6 +557,12 @@ pub(crate) fn ple_conv(args: PleConvArgs<'_>) -> Result<Tensor> {
 }
 
 /// Store `[raw key | cos | sin]` of every token at its slot of the aux cache.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn qsa_aux_write(raw_key:&Tensor,cos:&Tensor,sin:&Tensor,slot_mapping:&Tensor,aux:&Tensor)->Result<()>{
+    super::qwen4_qsa_cache_dynamic::aux_write(raw_key,cos,sin,slot_mapping,aux)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn qsa_aux_write(
     raw_key: &Tensor,
     cos: &Tensor,
@@ -611,6 +619,12 @@ pub(crate) struct QsaFinalizeArgs<'a> {
 }
 
 /// Pool, normalize and rotate the key of every compressed block this step completes.
+#[cfg(feature = "dkr-static-closure-probe")]
+pub(crate) fn qsa_finalize(args:QsaFinalizeArgs<'_>)->Result<()>{
+    super::qwen4_qsa_cache_dynamic::finalize(args)
+}
+
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn qsa_finalize(args: QsaFinalizeArgs<'_>) -> Result<()> {
     let QsaFinalizeArgs {
         aux,
