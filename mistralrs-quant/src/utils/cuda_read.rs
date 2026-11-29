@@ -54,7 +54,7 @@ impl<'a> CudaReadView<'a> {
     pub(crate) fn read_checked_bytes<'b>(
         &'b self, stream: &'b CudaStream, bytes: usize,
     ) -> Result<(u64, SyncOnDrop<'b>)> {
-        use candle_core::cuda::cudarc::driver::DeviceSlice;
+        use candle_core::cuda::cudarc::driver::{DevicePtr,DeviceSlice};
         let Storage::Cuda(storage) = &*self.storage else { unreachable!() };
         macro_rules! read {
             ($ty:ty) => {{
@@ -65,8 +65,11 @@ impl<'a> CudaReadView<'a> {
                     .zip(slice.len().checked_mul(width)).is_none_or(|(end,len)|end>len) {
                     candle_core::bail!("embedding raw view exceeds allocation or context");
                 }
-                let (ptr,guard)=slice_ptr_on_stream(slice,self.offset,stream);
-                if ptr==0 || ptr.checked_add(u64::try_from(bytes).map_err(candle_core::Error::wrap)?).is_none(){
+                let (base,guard)=slice.device_ptr(stream);
+                let offset=self.offset.checked_mul(width).ok_or_else(||candle_core::Error::msg("embedding raw offset overflow"))?;
+                let ptr=base.checked_add(u64::try_from(offset).map_err(candle_core::Error::wrap)?)
+                    .ok_or_else(||candle_core::Error::msg("embedding raw address overflow"))?;
+                if base==0 || ptr==0 || ptr.checked_add(u64::try_from(bytes).map_err(candle_core::Error::wrap)?).is_none(){
                     candle_core::bail!("embedding raw pointer span invalid");
                 }
                 (ptr,guard)

@@ -182,10 +182,11 @@ def self_test():
             else:raise AssertionError("invalid profile admitted")
     print(f"DKR_R126_S9C3A1C3_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,hqq_bnb_closed=True)
-    require(prior["review_remaining"]==30 and prior["custom_remaining"]==28,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==30,"inventory drift")
+def audit(root,embedding_gather_closed=False):
+    prior=previous(root,hqq_bnb_closed=True,embedding_gather_closed=embedding_gather_closed)
+    expected_review=29 if embedding_gather_closed else 30
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     macro=macro_inventory(root)
     require(len(macro["hqq"])==15,"HQQ macro matrix")
     paths={Q+"hqq/ffi.rs",Q+"hqq/bitpack_ffi.rs",Q+"bitsandbytes/ffi.rs"}
@@ -244,7 +245,7 @@ def audit(root):
             "n.div_ceil(blocksize)" in br and "q::count(cl.dims())? < 256" in br,"BNB geometry")
     return dict(schema="dkr.r126.s9c3a1c3.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
         guarded_macro_blocks=5,guarded_symbols=14,guarded_literal_refs=14,guarded_macro_refs=15,
-        historical_symbols=29,review_remaining=30,custom_remaining=28,vendor_pending_link=2,
+        historical_symbols=29,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=17,profiles_added_sm80=17,images_added=2,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+17,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+2,active_limits=prior["active_limits"],

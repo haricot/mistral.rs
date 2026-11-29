@@ -117,7 +117,13 @@ pub(super) fn gather(table:&EmbeddingTable<'_>,ids:&Tensor,out:EmbeddingOutput)-
             if let Some(a)=aux{if !scale_dtype_ok(a.dtype(),scale_type){candle_core::bail!("embedding aux encoding dtype")}}
             let (t,q)=match data{TableBytes::Tensor(t)=>(Some(t),None),TableBytes::QTensor(q)=>(None,Some(q))};
             if let Some(t)=t{
-                if let RowCodec::Dense(d)=codec{if t.dtype()!=d{candle_core::bail!("embedding dense dtype mismatch")}}
+                let dtype_ok=match codec{
+                    RowCodec::Dense(d)=>t.dtype()==d,
+                    RowCodec::Fp8(_)=>matches!(t.dtype(),DType::U8|DType::F8E4M3),
+                    RowCodec::Afq{..}=>matches!(t.dtype(),DType::U8|DType::U32),
+                    _=>t.dtype()==DType::U8,
+                };
+                if !dtype_ok{candle_core::bail!("embedding encoded data dtype mismatch")}
             }
             if let Some(q)=q{
                 if !q.device().same_device(device)||q.shape().dims2()? !=(rows,columns)||
@@ -157,6 +163,7 @@ pub(super) fn gather(table:&EmbeddingTable<'_>,ids:&Tensor,out:EmbeddingOutput)-
     };
     let ids_bytes=q::mul(lookups,ids.dtype().size_in_bytes())?;
     let index_elements=q::mul(shard_count,3)?;
+    q::dim(index_elements)?;
     let index_bytes=q::mul(index_elements,8)?;
     let data_view=checked_view(data_tensor,device,data_bytes)?;
     let scale_view=checked_view(scale_tensor,device,scale_bytes)?;

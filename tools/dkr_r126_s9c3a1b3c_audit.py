@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False):
+def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -268,7 +268,12 @@ def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed
     require(not any(remaining_kind(x) is not None for x in remain),"group A residual")
     require(not quant_macros_closed or qsa_read_closed,"quant successor requires QSA closure")
     require(not hqq_bnb_closed or quant_macros_closed,"HQQ/BNB successor requires prior quant closure")
-    expected_review=30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53))
+    require(not embedding_gather_closed or hqq_bnb_closed,"embedding successor requires HQQ/BNB closure")
+    expected_review=29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
+    if embedding_gather_closed:
+        closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/embedding/cuda.rs"]
+        require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and
+                closed[0]["classification"]=="module_cfg_excluded","embedding gather successor fence")
     if hqq_bnb_closed:
         paths={"mistralrs-quant/src/hqq/ffi.rs":5,"mistralrs-quant/src/hqq/bitpack_ffi.rs":5,"mistralrs-quant/src/bitsandbytes/ffi.rs":9}
         closed=[x for x in r["extern_inventory"] if x["path"] in paths]

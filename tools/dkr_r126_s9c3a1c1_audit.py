@@ -161,9 +161,9 @@ def self_test():
         else:raise AssertionError("invalid residual policy admitted")
     print(f"DKR_R126_S9C3A1C1_SELF_TEST=PASS negative_cases={len(bads)} records={len(rows)}")
 
-def audit(root, quant_macros_closed=False, hqq_bnb_closed=False):
-    prior=previous(root,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed)
-    expected_review=30 if hqq_bnb_closed else (49 if quant_macros_closed else 51)
+def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False):
+    prior=previous(root,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed,embedding_gather_closed=embedding_gather_closed)
+    expected_review=29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else 51))
     require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==expected_review,
             "prior source closure drift")
     r=inventory(root)
@@ -183,6 +183,11 @@ def audit(root, quant_macros_closed=False, hqq_bnb_closed=False):
         require(len(closed)==19 and all(sum(x["path"]==p for x in closed)==n for p,n in paths.items()) and
                 all(x["classification"]=="module_cfg_excluded" for x in closed),"HQQ/BNB successor fences")
         rows += [dict(x,classification="review_legacy_candidate") for x in closed]
+    if embedding_gather_closed:
+        closed=[x for x in r["extern_inventory"] if x["path"]==Q+"embedding/cuda.rs"]
+        require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and
+                closed[0]["classification"]=="module_cfg_excluded","embedding gather successor fence")
+        rows += [dict(closed[0],classification="review_legacy_candidate")]
     classified=classify(rows)
     macro_symbols=macro_inventory(root)
     native_paths=set(r["native_source_inventory"])
