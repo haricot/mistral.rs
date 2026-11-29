@@ -1395,6 +1395,10 @@ pub trait NonZeroOp {
 impl NonZeroOp for Tensor {
     #[cfg(feature = "metal")]
     fn nonzero(&self) -> Result<Tensor> {
+        #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+        if self.device().is_cuda() {
+            return self.apply_op1_no_bwd(&NonZero);
+        }
         if !self.is_contiguous() {
             return Err(candle_core::Error::RequiresContiguous { op: "nonzero" });
         }
