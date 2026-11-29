@@ -38,6 +38,7 @@ const PACKAGES: &[Package] = &[
     Package { name: "dflash-context", source: "dflash_context.cu", fast_math: false },
     Package { name: "hyper-connection", source: "hyper_connection.cu", fast_math: false },
     Package { name: "qwen4-ple-gate", source: "ple_gate.cu", fast_math: false },
+    Package { name: "qwen4-ple-state", source: "ple_state.cu", fast_math: false },
     Package { name: "router-topk", source: "router_topk.cu", fast_math: true },
     Package { name: "rms-variants", source: "rms_variants.cu", fast_math: true },
     Package { name: "ssm", source: "ssm.cu", fast_math: true },
@@ -488,7 +489,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
                 if !status.success(){return Err(format!("GDN recurrence packaging failed: {status}").into());}
             }
-        } else if pkg.name == "quant-utils" || pkg.name == "nonzero" || pkg.name == "fused-glu" || pkg.name == "quant-moe" || pkg.name == "dflash-context" || pkg.name == "hyper-connection" || pkg.name == "qwen4-ple-gate" {
+        } else if pkg.name == "quant-utils" || pkg.name == "nonzero" || pkg.name == "fused-glu" || pkg.name == "quant-moe" || pkg.name == "dflash-context" || pkg.name == "hyper-connection" || pkg.name == "qwen4-ple-gate" || pkg.name == "qwen4-ple-state" {
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&[])?;
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
                 .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
