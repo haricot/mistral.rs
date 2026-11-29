@@ -90,6 +90,7 @@ pub enum ElementType {
     Fp8E5m2,
     I8,
     U8,
+    I16,
     I32,
     U32,
     I64,
@@ -100,7 +101,7 @@ impl ElementType {
     pub fn size_bytes(self) -> usize {
         match self {
             Self::Fp8E4m3 | Self::Fp8E5m2 | Self::I8 | Self::U8 => 1,
-            Self::F16 | Self::Bf16 => 2,
+            Self::F16 | Self::Bf16 | Self::I16 => 2,
             Self::F32 | Self::I32 | Self::U32 => 4,
             Self::F64 | Self::I64 | Self::U64 => 8,
         }
@@ -660,6 +661,16 @@ impl KernelCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dkr_nonzero_i16_typed_abi() {
+        assert_eq!(ElementType::I16.size_bytes(),2);
+        assert_eq!(serde_json::to_string(&ElementType::I16).unwrap(), "\"i16\"");
+        assert_eq!(serde_json::from_str::<ElementType>("\"i16\"").unwrap(),ElementType::I16);
+        let tensor=Parameter::Tensor{name:"input".into(),dtype:ElementType::I16,rank:1,
+            access:Access::Read,representation:None};
+        assert_eq!(tensor.ptx_width(),64);
+    }
 
     #[test]
     fn dkr_argsort_f64_typed_abi() {
