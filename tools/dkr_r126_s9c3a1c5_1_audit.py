@@ -184,14 +184,17 @@ def self_test():
             else:raise AssertionError("invalid reconstruction profile admitted")
     print(f"DKR_R126_S9C3A1C5_1_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,gptq_reconstruct_closed=True)
-    require(prior["review_remaining"]==25 and prior["custom_remaining"]==23,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==25,"inventory drift")
+def audit(root,gptq_gemm_closed=False):
+    prior=previous(root,gptq_reconstruct_closed=True,gptq_gemm_closed=gptq_gemm_closed)
+    expected_review=23 if gptq_gemm_closed else 25
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"gptq/ffi.rs"
     declarations=[x for x in r["extern_inventory"] if x["path"]==path]
-    require(len(declarations)==4 and {x["name"] for x in declarations if x["classification"]=="local_cfg_excluded"}==CLOSED and
-            {x["name"] for x in declarations if x["classification"].startswith("review_")}==OPEN,"exact reconstruction/direct GEMM partition")
+    expected_closed=CLOSED|OPEN if gptq_gemm_closed else CLOSED
+    expected_open=set() if gptq_gemm_closed else OPEN
+    require(len(declarations)==4 and {x["name"] for x in declarations if x["classification"]=="local_cfg_excluded"}==expected_closed and
+            {x["name"] for x in declarations if x["classification"].startswith("review_")}==expected_open,"exact reconstruction/direct GEMM partition")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
     require(len([x for x in remain if x["path"]==Q+"gptq/marlin_ffi.rs"])==6,"Marlin remains open")
     source=(root/PKG/"gptq_reconstruct.cu").read_text();build=module(root/PKG/"build.py");plans={}
@@ -206,7 +209,8 @@ def audit(root):
             "typed early dispatch before legacy pointers")
     require('#[cfg(not(feature = "dkr-static-closure-probe"))]\nuse super::ffi::{reconstruct_exllama, reconstruct_gptq};' in integration and
             '#[cfg(not(feature = "dkr-static-closure-probe"))]\nthread_local!' in integration and
-            "strict GPTQ reconstruction must use typed dispatch" in integration,"legacy cache/import fences")
+            ("#[cfg(not(feature = \"dkr-static-closure-probe\"))]\n    fn gptq_gemm(" in integration
+             if gptq_gemm_closed else "strict GPTQ reconstruction must use typed dispatch" in integration),"legacy cache/import fences")
     require("reconstruct_dynamic::packed_words(in_dim,3)?" in integration and "reconstruct_dynamic::packed_words(out_dim,3)?" in integration and
             "(scale_and_zero_size, packed_n)" in integration,"three-bit loader shapes")
     for marker in ("struct ReconstructionIndex","validate_index(&values,groups,mode)?","Tensor::from_vec(values,k,weight.device())?",
@@ -223,13 +227,13 @@ def audit(root):
     require('Package { name: "gptq-reconstruct", source: "gptq_reconstruct.cu", fast_math: false }' in builder and
             'pkg.name == "gptq-reconstruct"' in builder and all(h in builder for h in ("qdq_2.cuh","qdq_3.cuh","qdq_4.cuh","qdq_8.cuh","qdq_util.cuh")),"Cudaforge watched headers")
     return dict(schema="dkr.r126.s9c3a1c5.1.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=2,review_remaining=25,custom_remaining=23,vendor_pending_link=2,
+        guarded_symbols=2,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=8,profiles_added_sm80=8,images_added=1,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+8,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[]),
         gptq_crossword3=True,exllama_shuffled=True,private_index_snapshot=True,index_validated_on_admission=True,
-        fresh_dense_output=True,typed_reconstruction=True,direct_gemm_migrated=False,marlin_migrated=False,
+        fresh_dense_output=True,typed_reconstruction=True,direct_gemm_migrated=gptq_gemm_closed,marlin_migrated=False,
         gpu_tests_staged=True,oracle_cases=oracle(),model_scope_fit_proven=False,
         compilation=False,link_qualified=False,numeric_qualified=False,full_closure=False)
 

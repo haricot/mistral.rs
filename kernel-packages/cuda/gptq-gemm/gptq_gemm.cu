@@ -695,20 +695,20 @@ extern "C" __global__ void dkr_gptq_gemm_gptq4_f16(const half *activation,const 
 
   int i = width * h + w;
   int g_h = h * 8;
-  int k = 0;
+  int cursor = 0;
   int z_w = w / 8;
   int z_mod = (w % 8) * 4;
   half2 res2;
   half res[BLOCK_M_SIZE_MAX] = {};
 
   unsigned int tmp;
-  while (k < h_end) {
+  while (cursor < h_end) {
     tmp = mat[i];
     half2 scales_tmp[4];
     half2 zeros_tmp[4];
     for (int tmp_k = 0; tmp_k < 4; tmp_k++) {
-      int g = g_idx[g_h + (k + tmp_k) * 2];
-      int g2 = g_idx[g_h + (k + tmp_k) * 2 + 1];
+      int g = g_idx[g_h + (cursor + tmp_k) * 2];
+      int g2 = g_idx[g_h + (cursor + tmp_k) * 2 + 1];
       half scale_f = scales[g * width + w];
       half scale_f2 = scales[g2 * width + w];
       half2 scale = __halves2half2(scale_f, scale_f2);
@@ -731,16 +731,16 @@ extern "C" __global__ void dkr_gptq_gemm_gptq4_f16(const half *activation,const 
 #endif
       res2 = __hfma2(
           __hfma2(deq2[(tmp >> 0) & 0xff][off], scales_tmp[0], zeros_tmp[0]),
-          blockvec[m][k + 0], res2);
+          blockvec[m][cursor + 0], res2);
       res2 = __hfma2(
           __hfma2(deq2[(tmp >> 8) & 0xff][off], scales_tmp[1], zeros_tmp[1]),
-          blockvec[m][k + 1], res2);
+          blockvec[m][cursor + 1], res2);
       res2 = __hfma2(
           __hfma2(deq2[(tmp >> 16) & 0xff][off], scales_tmp[2], zeros_tmp[2]),
-          blockvec[m][k + 2], res2);
+          blockvec[m][cursor + 2], res2);
       res2 = __hfma2(
           __hfma2(deq2[(tmp >> 24) & 0xff][off], scales_tmp[3], zeros_tmp[3]),
-          blockvec[m][k + 3], res2);
+          blockvec[m][cursor + 3], res2);
 #ifndef USE_ROCM
       res[m] = __hadd(res[m], __hadd(res2.x, res2.y));
 #else
@@ -749,7 +749,7 @@ extern "C" __global__ void dkr_gptq_gemm_gptq4_f16(const half *activation,const 
 #endif
     }
     i += width;
-    k += 4;
+    cursor += 4;
   }
   for (int m = 0; m < b_end; m++) {
     atomicAdd(&mul[(b + m) * width + w], res[m]);
@@ -788,20 +788,20 @@ extern "C" __global__ void dkr_gptq_gemm_gptq8_f16(const half *activation,const 
 
   int i = width * h + w;
   int g_h = h * 4;
-  int k = 0;
+  int cursor = 0;
   int z_w = w / 4;
   int z_mod = (w % 4) * 8;
   half2 res2;
   half res[BLOCK_M_SIZE_MAX] = {};
 
   unsigned int tmp;
-  while (k < h_end) {
+  while (cursor < h_end) {
     tmp = mat[i];
     half2 scales_tmp[2];
     half2 zeros_tmp[2];
     for (int tmp_k = 0; tmp_k < 2; tmp_k++) {
-      int g = g_idx[g_h + (k + tmp_k) * 2];
-      int g2 = g_idx[g_h + (k + tmp_k) * 2 + 1];
+      int g = g_idx[g_h + (cursor + tmp_k) * 2];
+      int g2 = g_idx[g_h + (cursor + tmp_k) * 2 + 1];
       half scale_f = scales[g * width + w];
       half scale_f2 = scales[g2 * width + w];
       half2 scale = __halves2half2(scale_f, scale_f2);
@@ -825,11 +825,11 @@ extern "C" __global__ void dkr_gptq_gemm_gptq8_f16(const half *activation,const 
       half2 v12 = __halves2half2(__int2half_rn(tmp & 0xFF),
                                  __int2half_rn((tmp >> 8) & 0xFF));
       res2 = __hfma2(__hfma2(v12, scales_tmp[0], zeros_tmp[0]),
-                     blockvec[m][k + 0], res2);
+                     blockvec[m][cursor + 0], res2);
       half2 v34 = __halves2half2(__int2half_rn((tmp >> 16) & 0xFF),
                                  __int2half_rn((tmp >> 24) & 0xFF));
       res2 = __hfma2(__hfma2(v34, scales_tmp[1], zeros_tmp[1]),
-                     blockvec[m][k + 1], res2);
+                     blockvec[m][cursor + 1], res2);
 #ifndef USE_ROCM
       res[m] = __hadd(res[m], __hadd(res2.x, res2.y));
 #else
@@ -838,7 +838,7 @@ extern "C" __global__ void dkr_gptq_gemm_gptq8_f16(const half *activation,const 
 #endif
     }
     i += width;
-    k += 2;
+    cursor += 2;
   }
   for (int m = 0; m < b_end; m++) {
     atomicAdd(&mul[(b + m) * width + w], res[m]);

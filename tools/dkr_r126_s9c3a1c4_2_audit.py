@@ -149,9 +149,9 @@ def self_test():
             else:raise AssertionError("invalid packing profile admitted")
     print(f"DKR_R126_S9C3A1C4_2_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,mapped_memory_closed=False, gptq_reconstruct_closed=False):
-    prior=previous(root,embedding_pack_closed=True,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed)
-    expected_review=25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28
+def audit(root,mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False):
+    prior=previous(root,embedding_pack_closed=True,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed,gptq_gemm_closed=gptq_gemm_closed)
+    expected_review=23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=Q+"embedding/packing.rs"

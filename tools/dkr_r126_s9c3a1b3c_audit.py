@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False):
+def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -284,7 +284,12 @@ def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed
         closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/gptq/ffi.rs" and x["name"] in ("reconstruct_exllama","reconstruct_gptq")]
         require(len(closed)==2 and {x["name"] for x in closed}=={"reconstruct_exllama","reconstruct_gptq"} and
                 all(x["classification"]=="local_cfg_excluded" for x in closed),"GPTQ reconstruction successor fences")
-    expected_review=25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
+    require(not gptq_gemm_closed or gptq_reconstruct_closed,"GPTQ GEMM successor requires reconstruction closure")
+    if gptq_gemm_closed:
+        closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/gptq/ffi.rs" and x["name"] in ("gemm_half_q_half_cuda_part","gemm_half_q_half_alt")]
+        require(len(closed)==2 and {x["name"] for x in closed}=={"gemm_half_q_half_cuda_part","gemm_half_q_half_alt"} and
+                all(x["classification"]=="local_cfg_excluded" for x in closed),"GPTQ direct GEMM successor fences")
+    expected_review=23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
     if embedding_gather_closed:
         closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/embedding/cuda.rs"]
         require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and
