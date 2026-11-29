@@ -33,6 +33,7 @@ const PACKAGES: &[Package] = &[
     Package { name: "argsort", source: "argsort.cu", fast_math: false },
     Package { name: "quant-utils", source: "quant_utils.cu", fast_math: false },
     Package { name: "nonzero", source: "nonzero.cu", fast_math: false },
+    Package { name: "fused-glu", source: "fused_glu.cu", fast_math: false },
     Package { name: "router-topk", source: "router_topk.cu", fast_math: true },
     Package { name: "rms-variants", source: "rms_variants.cu", fast_math: true },
     Package { name: "ssm", source: "ssm.cu", fast_math: true },
@@ -483,7 +484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
                 if !status.success(){return Err(format!("GDN recurrence packaging failed: {status}").into());}
             }
-        } else if pkg.name == "quant-utils" || pkg.name == "nonzero" {
+        } else if pkg.name == "quant-utils" || pkg.name == "nonzero" || pkg.name == "fused-glu" {
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&[])?;
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
                 .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
