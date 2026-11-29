@@ -18,7 +18,10 @@ mod metal;
 
 #[cfg(feature = "cuda")]
 mod mapped_lifetime;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+mod packing;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "packing_dynamic.rs"]
 mod packing;
 mod storage;
 
