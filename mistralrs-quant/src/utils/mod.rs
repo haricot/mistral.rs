@@ -1,4 +1,6 @@
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+mod typed_glu;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
 mod typed_nonzero;
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
 mod typed_elementwise;
@@ -24,6 +26,7 @@ pub(crate) use ops::fused_glu_quantized_bf16;
 #[cfg(all(
     feature = "cuda",
     any(
+        feature = "dkr-static-closure-probe",
         all(has_cutlass_fp8_sm90_kernels, has_deepgemm_fp8_sm90_provider),
         all(has_blockwise_fp8_kernels, feature = "cutile")
     )

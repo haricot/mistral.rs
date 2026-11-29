@@ -208,6 +208,7 @@ extern "C" {
     pub(crate) fn leftshift_i32(d_in1: *const c_void, d_out: *mut c_void, N: u32, k: i32);
 
     // Fused GPT-OSS SwiGLU kernel
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_f16(
         gate: *const c_void,
         up: *const c_void,
@@ -217,6 +218,7 @@ extern "C" {
         limit: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_bf16(
         gate: *const c_void,
         up: *const c_void,
@@ -226,6 +228,7 @@ extern "C" {
         limit: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_f32(
         gate: *const c_void,
         up: *const c_void,
@@ -237,6 +240,7 @@ extern "C" {
     );
 
     // Fused GPT-OSS SwiGLU for interleaved gate/up data
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_interleaved_f16(
         gate_up: *const c_void,
         output: *mut c_void,
@@ -246,6 +250,7 @@ extern "C" {
         limit: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_interleaved_bf16(
         gate_up: *const c_void,
         output: *mut c_void,
@@ -255,6 +260,7 @@ extern "C" {
         limit: f32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gptoss_swiglu_interleaved_f32(
         gate_up: *const c_void,
         output: *mut c_void,
@@ -308,6 +314,7 @@ extern "C" {
 
     // Fused GLU kernel: output = activation(a) * b
     // Activation values match GluActivationType.
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_glu_f16(
         a: *const c_void,
         b: *const c_void,
@@ -319,6 +326,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_glu_bf16(
         a: *const c_void,
         b: *const c_void,
@@ -330,6 +338,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_glu_f32(
         a: *const c_void,
         b: *const c_void,
@@ -341,6 +350,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_split_glu_f16(
         input: *const c_void,
         output: *mut c_void,
@@ -349,6 +359,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_split_glu_bf16(
         input: *const c_void,
         output: *mut c_void,
@@ -357,6 +368,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_split_glu_f32(
         input: *const c_void,
         output: *mut c_void,
@@ -365,6 +377,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_split_glu_quantize_bf16(
         input: *const c_void,
         output: *mut c_void,
@@ -375,6 +388,7 @@ extern "C" {
         activation: i32,
         stream: CUstream,
     );
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn fused_glu_quantize_bf16(
         gate: *const c_void,
         value: *const c_void,

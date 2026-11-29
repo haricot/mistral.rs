@@ -1616,7 +1616,12 @@ impl CumSumOp for Tensor {
 /// Fused GPT-OSS SwiGLU activation
 /// Formula: output = (clamp(up, -limit, limit) + 1) * gate_clamped * sigmoid(gate_clamped * alpha)
 /// where gate_clamped = min(gate, limit)
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+pub fn gptoss_swiglu_fused(gate: &Tensor, up: &Tensor, alpha: f32, limit: f32) -> Result<Tensor> {
+    super::typed_glu::gptoss_pair(gate,up,alpha,limit)
+}
+
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 pub fn gptoss_swiglu_fused(gate: &Tensor, up: &Tensor, alpha: f32, limit: f32) -> Result<Tensor> {
     use half::{bf16, f16};
 
@@ -1753,7 +1758,12 @@ pub fn gptoss_swiglu_fused(gate: &Tensor, up: &Tensor, alpha: f32, limit: f32) -
 ///   limit: SwiGLU limit parameter
 ///
 /// Returns: [N, intermediate_size] - activated output
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+pub fn gptoss_swiglu_interleaved(gate_up:&Tensor,intermediate_size:usize,alpha:f32,limit:f32)->Result<Tensor>{
+    super::typed_glu::gptoss_interleaved(gate_up,intermediate_size,alpha,limit)
+}
+
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 pub fn gptoss_swiglu_interleaved(
     gate_up: &Tensor,
     intermediate_size: usize,
@@ -2829,7 +2839,12 @@ impl CustomOp2 for FusedGlu {
         Ok((result_storage, out_shape))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self,s1:&CudaStorage,l1:&Layout,s2:&CudaStorage,l2:&Layout)->Result<(CudaStorage,Shape)>{
+        super::typed_glu::pair(s1,l1,s2,l2,self.0)
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         s1: &CudaStorage,
@@ -3018,7 +3033,13 @@ pub fn fused_glu(a: &Tensor, b: &Tensor, activation: GluActivationType) -> Resul
     a.apply_op2_no_bwd(&b, &FusedGlu(activation))
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+pub(crate) fn fused_glu_quantized_bf16(gate:&Tensor,value:&Tensor,scale_group_size:usize,scale_stride_m:usize,
+    activation:GluActivationType)->Result<Option<(Tensor,Tensor)>>{
+    super::typed_glu::quant_pair(gate,value,scale_group_size,scale_stride_m,activation)
+}
+
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 pub(crate) fn fused_glu_quantized_bf16(
     gate: &Tensor,
     value: &Tensor,
@@ -3147,6 +3168,12 @@ impl CustomOp1 for FusedSplitGlu {
         candle_core::bail!("fused split GLU CUDA op received CPU storage")
     }
 
+    #[cfg(feature = "dkr-static-closure-probe")]
+    fn cuda_fwd(&self,storage:&CudaStorage,layout:&Layout)->Result<(CudaStorage,Shape)>{
+        super::typed_glu::split(storage,layout,self.split_size,self.activation)
+    }
+
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     fn cuda_fwd(&self, storage: &CudaStorage, layout: &Layout) -> Result<(CudaStorage, Shape)> {
         use half::{bf16, f16};
 
@@ -3259,8 +3286,15 @@ pub fn fused_split_glu(
     fused_glu(&gate, &up, activation)
 }
 
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+pub(crate) fn fused_split_glu_quantized_bf16(input:&Tensor,split_size:usize,scale_group_size:usize,
+    scale_stride_m:usize,activation:GluActivationType)->Result<(Tensor,Tensor)>{
+    super::typed_glu::quant_split(input,split_size,scale_group_size,scale_stride_m,activation)
+}
+
 #[cfg(all(
     feature = "cuda",
+    not(feature = "dkr-static-closure-probe"),
     any(
         test,
         all(has_cutlass_fp8_sm90_kernels, has_deepgemm_fp8_sm90_provider),
