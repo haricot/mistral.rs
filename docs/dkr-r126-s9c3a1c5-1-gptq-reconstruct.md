@@ -1,0 +1,3 @@
+# S9C.3A.1C.5.1 — Typed GPTQ / ExLlama Reconstruction
+
+Eight profiles (2/3/4/8 bits × GPTQ or ExLlama), one image per CC, 8 arguments. I32 storage preserves checkpoint bits, no signed conversion of packed codes; packed weights and zero-minus-one words have explicit representations. GPTQ standard little-endian bitstream supports cross-word 3-bit codes. ExLlama reuses the original qdq half2 headers (including rounding) and its shuffled layout. One column per thread and a 32-row tile avoid the historical CTA barrier after a column-tail return; separate groups per tile and validated permutation. Host must prove shape, group and permutation constraints. No Tensor Core prerequisite, no native build. Projected SM61 4517 logical / 570 physical. GEMM and Marlin remain separate.
