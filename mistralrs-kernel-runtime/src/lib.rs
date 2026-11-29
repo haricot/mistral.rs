@@ -224,6 +224,8 @@ pub mod cuda;
 pub mod session;
 #[cfg(feature = "cuda")]
 pub mod universal_cuda;
+#[cfg(feature = "cuda")]
+pub mod mapped_memory;
 
 /// Explicit process-local runtime evidence scope for qualification tests.
 pub use dkr_kernel_registry::telemetry::EvidenceGuard as RuntimeEvidenceGuard;

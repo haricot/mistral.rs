@@ -34,7 +34,10 @@ pub mod cuda_device;
 #[cfg(test)]
 #[path = "build_support/cuda_headers.rs"]
 mod cuda_headers;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+pub mod cuda_memory;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+#[path = "cuda_memory_dynamic.rs"]
 pub mod cuda_memory;
 #[cfg(feature = "cuda")]
 pub mod cuda_policy;
