@@ -42,6 +42,7 @@ const PACKAGES: &[Package] = &[
     Package { name: "qwen4-qsa-cache", source: "qsa_cache.cu", fast_math: false },
     Package { name: "qwen4-qsa-read", source: "qsa_read.cu", fast_math: false },
     Package { name: "marlin", source: "marlin.cu", fast_math: false },
+    Package { name: "routed-metadata", source: "routed_metadata.cu", fast_math: false },
     Package { name: "dense-lora", source: "dense_lora.cu", fast_math: false },
     Package { name: "gptq-gemm", source: "gptq_gemm.cu", fast_math: false },
     Package { name: "gptq-reconstruct", source: "gptq_reconstruct.cu", fast_math: false },
@@ -534,7 +535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
                 .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;
             if !status.success(){return Err(format!("{} shard packaging failed: {status}",pkg.name).into());}
-        } else if pkg.name == "dense-lora" || pkg.name == "mapped-memory" || pkg.name == "embedding-pack" || pkg.name == "hqq" || pkg.name == "bitsandbytes" || pkg.name == "quant-utils" || pkg.name == "nonzero" || pkg.name == "fused-glu" || pkg.name == "quant-moe" || pkg.name == "dflash-context" || pkg.name == "hyper-connection" || pkg.name == "qwen4-ple-gate" || pkg.name == "qwen4-ple-state" || pkg.name == "qwen4-qsa-cache" || pkg.name == "qwen4-qsa-read" {
+        } else if pkg.name == "routed-metadata" || pkg.name == "dense-lora" || pkg.name == "mapped-memory" || pkg.name == "embedding-pack" || pkg.name == "hqq" || pkg.name == "bitsandbytes" || pkg.name == "quant-utils" || pkg.name == "nonzero" || pkg.name == "fused-glu" || pkg.name == "quant-moe" || pkg.name == "dflash-context" || pkg.name == "hyper-connection" || pkg.name == "qwen4-ple-gate" || pkg.name == "qwen4-ple-state" || pkg.name == "qwen4-qsa-cache" || pkg.name == "qwen4-qsa-read" {
             let compiled=compile_ptx(&source,&work.join(pkg.name),cc,pkg.fast_math,None,&[])?;
             let status=Command::new(&python).arg(&script).args(["--cc",&cc.to_string(),"--image","1"])
                 .arg("--output").arg(&output).arg("--ptx-file").arg(&compiled).current_dir(root).status()?;

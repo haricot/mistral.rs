@@ -1,0 +1,3 @@
+# S9C.3A.1C.6.2A — Typed Routed Metadata & Workspace
+
+Six U32 profiles in one image per architecture. Reset, count, local exclusive scan, scan of tile sums, finalize, scatter. A 256-element work-efficient Blelloch scan in each CTA, then a single CTA scans the tile sums in consecutive chunks; no inter-CTA waits. Workspace is ceil(num_pairs/256) U32 words. Same padded pair offsets, pair counts/cursors, block IDs, sentinel and active/padded counters as legacy CUB. Scatter remains unordered within a pair. Fixed route block 16, block 256. The single-CTA top-level scan may limit performance for very large pair tables; grouped GPU qualification pending. No CUB dependency in this producer, no native build. Legacy host path remains outside strict mode.
