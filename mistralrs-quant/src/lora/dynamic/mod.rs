@@ -1,6 +1,6 @@
 #[cfg(any(feature = "cuda", test))]
 mod cuda;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod cuda_ffi;
 mod execution;
 mod expert;

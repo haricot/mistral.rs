@@ -118,6 +118,15 @@ pub(super) fn launch(family:&'static str,op:&'static str,dt:DType,device:&Device
 fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Device,
     inputs:&[Input<'_>],outputs:&[Output],scalars:&[(&'static str,u32)],
     grid:[u32;3],block:[u32;3],shared:u32)->Result<Vec<CudaStorage>>{
+    launch_inner(family,op,dt,device,inputs,outputs,scalars,grid,block,shared,None)
+}
+fn launch_inner(family:&'static str,op:&'static str,dt:DType,device:&Device,
+    inputs:&[Input<'_>],outputs:&[Output],scalars:&[(&'static str,u32)],
+    grid:[u32;3],block:[u32;3],shared:u32,existing:Option<CudaStorage>)->Result<Vec<CudaStorage>>{
+    if existing.is_some()&&(family!="dense_lora"||op!="expand_add"||outputs.len()!=1||
+        !outputs[0].zero||outputs[0].dtype!=dt||outputs[0].name!="output"){
+        candle_core::bail!("typed quant existing output requires private dense LoRA expand")
+    }
     if inputs.len()+outputs.len()>8||scalars.len()>8||grid.contains(&0)||grid[0]>i32::MAX as u32||grid[1]>65535||grid[2]>65535{
         candle_core::bail!("typed quant launch geometry")
     }
@@ -153,6 +162,9 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
                     else if op.starts_with("gptq")&&*name=="activation"{4}else{1};
                 if p%alignment!=0{candle_core::bail!("GPTQ GEMM vector pointer alignment")}
             }
+            if family=="dense_lora"&&op=="shrink"&&matches!(*name,"input"|"a")&&p%4!=0{
+                candle_core::bail!("dense LoRA pair pointer alignment")
+            }
             if family=="marlin"&&p%16!=0{
                 candle_core::bail!("Marlin GEMM effective pointer alignment")
             }
@@ -168,7 +180,13 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
         });
     }
     let mut result=Vec::with_capacity(outputs.len());
+    let mut existing=existing;
     for o in outputs{
+        if let Some(storage)=existing.take(){
+            if storage.dtype()!=o.dtype{candle_core::bail!("dense LoRA private output dtype")}
+            result.push(storage);
+            continue;
+        }
         let n=o.n;
         macro_rules! alloc{($ty:ty)=>{CudaStorage::wrap_cuda_slice(unsafe{dev.alloc::<$ty>(n)}?,dev.clone())}}
         if o.zero&&!matches!(o.dtype,DType::U32|DType::F16|DType::BF16){candle_core::bail!("typed quant unsupported zero output dtype")}
@@ -186,7 +204,14 @@ fn launch_with_shared(family:&'static str,op:&'static str,dt:DType,device:&Devic
         for (storage,o) in result.iter_mut().zip(outputs){
             macro_rules! write{($ty:ty)=>{{
                 let slice=storage.as_cuda_slice_mut::<$ty>()?;
-                let len=slice.len();let (base,g)=slice.device_ptr_mut(&stream);
+                let len=slice.len();
+                if slice.stream().context().cu_ctx()!=stream.context().cu_ctx()||slice.stream().cu_stream()!=stream.cu_stream(){
+                    candle_core::bail!("typed quant output allocation context/stream mismatch")
+                }
+                if family=="dense_lora"&&op=="expand_add"&&len!=o.n{
+                    candle_core::bail!("dense LoRA private output length")
+                }
+                let (base,g)=slice.device_ptr_mut(&stream);
                 let p=span(base,len,0,o.n,std::mem::size_of::<$ty>())?;
                 if family=="marlin"&&p%16!=0{
                     candle_core::bail!("Marlin GEMM output pointer alignment")
@@ -231,6 +256,23 @@ pub(super) fn from_tensors_with_shared(family:&'static str,op:&'static str,dt:DT
         Ok((s,*l,*name,*repr))
     }).collect::<Result<Vec<_>>>()?;
     launch_with_shared(family,op,dt,device,&views,outputs,scalars,grid,block,shared)
+}
+/// Consume and return a private, already initialized CUDA allocation.
+/// This is not a mutable Tensor view: no aliased storage or re-zeroing.
+pub(super) fn dense_lora_expand_private(dt:DType,device:&Device,
+    inputs:&[(&Tensor,&'static str,Option<&'static str>)],output:CudaStorage,n:usize,
+    scalars:&[(&'static str,u32)],grid:[u32;3])->Result<CudaStorage>{
+    for (t,_,_) in inputs{check(t,device,t.dtype(),t.dims())?;}
+    let held=inputs.iter().map(|(t,_,_)|t.storage_and_layout()).collect::<Vec<_>>();
+    let views=held.iter().zip(inputs).map(|((s,l),(_,name,repr))|{
+        let Storage::Cuda(s)=&**s else{candle_core::bail!("typed quant expected CUDA")};
+        Ok((s,*l,*name,*repr))
+    }).collect::<Result<Vec<_>>>()?;
+    // zero=true denotes the existing ReadWrite binding contract. The private
+    // output is supplied, so the allocator/zero branch is never executed.
+    let outputs=[Output::zero_activation("output",dt,n,None)];
+    let mut result=launch_inner("dense_lora","expand_add",dt,device,&views,&outputs,scalars,grid,[256,1,1],0,Some(output))?;
+    Ok(result.remove(0))
 }
 pub(super) fn tensor(s:CudaStorage,shape:impl Into<Shape>)->Tensor{
     Tensor::from((Storage::Cuda(s),shape.into()))

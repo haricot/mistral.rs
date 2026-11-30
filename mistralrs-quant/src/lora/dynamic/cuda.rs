@@ -115,7 +115,7 @@ fn adapter_supported(layout: AdapterLayout<'_>, plan: CudaPlan) -> bool {
 #[cfg(feature = "cuda")]
 use candle_core::{
     cuda::{
-        cudarc::driver::{DevicePtrMut, DeviceRepr},
+        cudarc::driver::DeviceRepr,
         CudaDType,
     },
     CudaDevice, CudaStorage, Result, Shape, Storage, Tensor, WithDType,
@@ -123,8 +123,12 @@ use candle_core::{
 #[cfg(feature = "cuda")]
 use half::{bf16, f16};
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+use candle_core::cuda::cudarc::driver::DevicePtrMut;
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::utils::slice_ptr_on_stream;
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+use candle_core::cuda::cudarc::driver::DeviceSlice;
 
 #[cfg(feature = "cuda")]
 struct ActiveAdapter<'a> {
@@ -134,7 +138,7 @@ struct ActiveAdapter<'a> {
     scale: f64,
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 struct CudaLaunch {
     input: u64,
     a: u64,
@@ -152,6 +156,7 @@ struct CudaLaunch {
 
 #[cfg(feature = "cuda")]
 trait CudaLoraElement: CudaDType + DeviceRepr + WithDType {
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     unsafe fn launch(args: CudaLaunch) -> i32;
     fn rounded_scale(scale: f64) -> f32;
 }
@@ -162,6 +167,7 @@ impl CudaLoraElement for f16 {
         <f16 as WithDType>::from_f64(scale).to_f32()
     }
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     unsafe fn launch(args: CudaLaunch) -> i32 {
         super::cuda_ffi::launch_dynamic_lora_f16(
             args.input as *const f16,
@@ -186,6 +192,7 @@ impl CudaLoraElement for bf16 {
         <bf16 as WithDType>::from_f64(scale).to_f32()
     }
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     unsafe fn launch(args: CudaLaunch) -> i32 {
         super::cuda_ffi::launch_dynamic_lora_bf16(
             args.input as *const bf16,
@@ -204,7 +211,7 @@ impl CudaLoraElement for bf16 {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 fn run_cuda<T: CudaLoraElement>(
     device: &CudaDevice,
     input: &Tensor,
@@ -290,6 +297,98 @@ fn run_cuda<T: CudaLoraElement>(
     )))
 }
 
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+fn run_cuda<T: CudaLoraElement>(
+    device: &CudaDevice,
+    input: &Tensor,
+    base_output: &Tensor,
+    plan: CudaPlan,
+    adapters: &[ActiveAdapter<'_>],
+) -> Result<Tensor> {
+    use crate::typed_quant_launch as q;
+    use mistralrs_kernel_runtime::universal::MAX_TENSOR_BYTES;
+    const ROWS: &str = "dense_lora_selected_rows_u32.v1";
+    const HIDDEN: &str = "dense_lora_hidden.v1";
+    let dev = input.device();
+    let dtype = plan.dtype;
+    q::check(input, dev, dtype, input.dims())?;
+    q::check(base_output, dev, dtype, base_output.dims())?;
+    let rows = q::dim(plan.rows)?;
+    let k = q::dim(plan.input_features)?;
+    let n = q::dim(plan.output_features)?;
+    let output_blocks = plan.output_features.div_ceil(CUDA_EXPAND_WARPS);
+    let output_len = q::mul(plan.rows, plan.output_features)?;
+    if q::mul(output_len, 2)? > MAX_TENSOR_BYTES {
+        candle_core::bail!("dense LoRA private output budget");
+    }
+    // Validate the entire batch before allocating or launching anything.
+    for adapter in adapters {
+        let rank = adapter.rank;
+        let active = adapter.row_indices.elem_count();
+        if active == 0 || active > plan.rows || !(1..=MAX_CUDA_LORA_RANK).contains(&rank) {
+            candle_core::bail!("dense LoRA route/rank geometry");
+        }
+        q::check(&adapter.weights.a, dev, dtype, &[rank, plan.input_features])?;
+        q::check(&adapter.weights.b, dev, dtype, &[plan.output_features, rank])?;
+        q::check(&adapter.row_indices, dev, DType::U32, &[active])?;
+        let hidden = q::mul(active, rank)?;
+        q::dim(hidden)?;
+        q::dim(q::mul(active, output_blocks)?)?;
+        let shrink_bytes = q::mul(q::mul(plan.rows, plan.input_features)?
+            .checked_add(q::mul(rank, plan.input_features)?)
+            .and_then(|v| v.checked_add(hidden)).ok_or_else(|| q::err("dense LoRA shrink span overflow"))?, 2)?
+            .checked_add(q::mul(active, 4)?).ok_or_else(|| q::err("dense LoRA shrink budget overflow"))?;
+        let expand_bytes = q::mul(q::mul(rank, plan.output_features)?
+            .checked_add(hidden).and_then(|v| v.checked_add(output_len))
+            .ok_or_else(|| q::err("dense LoRA expand span overflow"))?, 2)?
+            .checked_add(q::mul(active, 4)?).ok_or_else(|| q::err("dense LoRA expand budget overflow"))?;
+        if shrink_bytes > MAX_TENSOR_BYTES || expand_bytes > MAX_TENSOR_BYTES {
+            candle_core::bail!("dense LoRA aggregate tensor budget");
+        }
+    }
+
+    // One fresh allocation/copy for the entire invocation. Its Rust owner is
+    // never published as a Tensor until every expand_add has been submitted.
+    let stream = device.cuda_stream();
+    let mut output = {
+        let (base_storage, base_layout) = base_output.storage_and_layout();
+        let Storage::Cuda(base_storage) = &*base_storage else {
+            candle_core::bail!("dense LoRA base is not CUDA");
+        };
+        let base_slice = base_storage.as_cuda_slice::<T>()?;
+        let start = base_layout.start_offset();
+        let end = start.checked_add(output_len).ok_or_else(|| q::err("dense LoRA base offset overflow"))?;
+        if end > base_slice.len() || base_slice.stream().context().cu_ctx() != stream.context().cu_ctx()
+            || base_slice.stream().cu_stream() != stream.cu_stream() {
+            candle_core::bail!("dense LoRA base span/context/stream mismatch");
+        }
+        let base_view = base_slice.slice(start..end);
+        let mut output = unsafe { device.alloc::<T>(output_len)? };
+        device.memcpy_dtod(&base_view, &mut output)?;
+        CudaStorage::wrap_cuda_slice(output, device.clone())
+    };
+    for adapter in adapters {
+        let active = adapter.row_indices.elem_count();
+        let rank = q::dim(adapter.rank)?;
+        let hidden_len = q::mul(active, adapter.rank)?;
+        let shrink_inputs = [(input, "input", None), (&adapter.weights.a, "a", None),
+            (&adapter.row_indices, "row_indices", Some(ROWS))];
+        let shrink_outputs = [q::Output::new("hidden", dtype, hidden_len, Some(HIDDEN))];
+        let shrink_scalars = [("input_features", k), ("rank", rank), ("rows", rows)];
+        let mut hidden = q::from_tensors("dense_lora", "shrink", dtype, dev, &shrink_inputs,
+            &shrink_outputs, &shrink_scalars, [q::dim(hidden_len)?, 1, 1], [256, 1, 1])?;
+        let hidden = q::tensor(hidden.remove(0), (active, adapter.rank));
+        let expand_inputs = [(&adapter.weights.b, "b", None),
+            (&adapter.row_indices, "row_indices", Some(ROWS)), (&hidden, "hidden", Some(HIDDEN))];
+        let expand_scalars = [("output_features", n), ("rank", rank),
+            ("scale_bits", T::rounded_scale(adapter.scale).to_bits()),
+            ("output_blocks", q::dim(output_blocks)?), ("rows", rows)];
+        output = q::dense_lora_expand_private(dtype, dev, &expand_inputs, output, output_len,
+            &expand_scalars, [q::dim(q::mul(active, output_blocks)?)?, 1, 1])?;
+    }
+    Ok(q::tensor(output, Shape::from(base_output.dims())))
+}
+
 #[cfg(feature = "cuda")]
 pub(crate) fn try_add_delta_cuda(
     execution: &LoraExecution,
@@ -338,9 +437,13 @@ pub(crate) fn try_add_delta_cuda(
         {
             return Ok(None);
         }
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         let row_indices = execution
             .row_indices(*slot, input.device())?
             .expect("active LoRA slot has cached rows");
+        #[cfg(feature = "dkr-static-closure-probe")]
+        let row_indices = execution.dense_row_indices(*slot, input.device())?
+            .ok_or_else(|| candle_core::Error::msg("active LoRA slot has no private route"))?;
         adapters.push(ActiveAdapter {
             weights,
             row_indices,

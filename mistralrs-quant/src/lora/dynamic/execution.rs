@@ -187,6 +187,8 @@ pub struct LoraExecution {
     weights: HashMap<(u32, LoraSlotId), Arc<LoraWeights>>,
     expert_weights: HashMap<(u32, LoraSlotId), Arc<LoraExpertWeights>>,
     row_indices: Mutex<HashMap<(DeviceLocation, LoraSlotId), Tensor>>,
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    dense_row_indices: Mutex<HashMap<(usize, usize, LoraSlotId), Tensor>>,
     row_remaps: Mutex<HashMap<LoraRowRemap, Arc<LoraExecution>>>,
     #[cfg(feature = "cuda")]
     prepared_expert_adapters: Mutex<HashMap<u32, Arc<PreparedExpertAdapters>>>,
@@ -236,6 +238,8 @@ impl LoraExecution {
             weights: HashMap::new(),
             expert_weights: HashMap::new(),
             row_indices: Mutex::new(HashMap::new()),
+            #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+            dense_row_indices: Mutex::new(HashMap::new()),
             row_remaps: Mutex::new(HashMap::new()),
             #[cfg(feature = "cuda")]
             prepared_expert_adapters: Mutex::new(HashMap::new()),
@@ -378,6 +382,31 @@ impl LoraExecution {
             .collect::<Result<Vec<_>>>()?;
         let row_count = rows.len();
         let indices = Tensor::from_vec(rows, row_count, device)?;
+        cache.insert(key, indices.clone());
+        Ok(Some(indices))
+    }
+
+    /// Private dense CUDA route cache. Host enumeration is the source of
+    /// truth; the strictly increasing per-slot rows are disjoint by construction.
+    /// Key by live context and stream rather than physical device ordinal.
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    pub(super) fn dense_row_indices(&self, slot: LoraSlotId, device: &Device) -> Result<Option<Tensor>> {
+        let Some(rows) = self.rows_by_slot.get(&slot) else { return Ok(None) };
+        let stream = device.as_cuda_device()?.cuda_stream();
+        let key = (stream.context().cu_ctx() as usize, stream.cu_stream() as usize, slot);
+        let mut cache = self.dense_row_indices.lock()
+            .map_err(|_| candle_core::Error::msg("dense LoRA route cache poisoned"))?;
+        if let Some(indices) = cache.get(&key) { return Ok(Some(indices.clone())) }
+        if rows.is_empty() || rows.windows(2).any(|p| p[0] >= p[1])
+            || rows.iter().any(|&r| self.row_slots.get(r).copied().flatten() != Some(slot)) {
+            candle_core::bail!("dense LoRA invalid route ownership");
+        }
+        if rows.len() > mistralrs_kernel_runtime::universal::MAX_TENSOR_BYTES / 4 {
+            candle_core::bail!("dense LoRA route byte budget");
+        }
+        let ids = rows.iter().map(|&r| u32::try_from(r).map_err(candle_core::Error::wrap))
+            .collect::<Result<Vec<_>>>()?;
+        let indices = Tensor::from_vec(ids, rows.len(), device)?;
         cache.insert(key, indices.clone());
         Ok(Some(indices))
     }
