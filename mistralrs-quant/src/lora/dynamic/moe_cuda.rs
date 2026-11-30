@@ -599,17 +599,24 @@ mod cuda {
         block_pair_ids: CudaSlice<u32>,
         num_active_routes: CudaSlice<u32>,
         num_padded_routes: CudaSlice<u32>,
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         scan_workspace: CudaSlice<u8>,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        tile_sums: CudaSlice<u32>,
     }
 
     impl RoutedLoraCudaMetadata {
         pub fn new(device: &CudaDevice, layout: RoutedLoraMetadataLayout) -> Result<Self> {
+            #[cfg(feature = "dkr-static-closure-probe")]
+            let tiles = typed_metadata_workspace(layout)?;
+            #[cfg(not(feature = "dkr-static-closure-probe"))]
             let scan_workspace_bytes = unsafe {
                 moe_cuda_ffi::routed_lora_metadata_workspace_size(
                     layout.num_experts() as i32,
                     layout.num_adapter_slots() as i32,
                 )
             };
+            #[cfg(not(feature = "dkr-static-closure-probe"))]
             if scan_workspace_bytes == 0 {
                 candle_core::bail!("failed to size routed LoRA metadata scan workspace");
             }
@@ -624,7 +631,10 @@ mod cuda {
                 block_pair_ids: unsafe { device.alloc::<u32>(layout.max_blocks())? },
                 num_active_routes: unsafe { device.alloc::<u32>(1)? },
                 num_padded_routes: unsafe { device.alloc::<u32>(1)? },
+                #[cfg(not(feature = "dkr-static-closure-probe"))]
                 scan_workspace: unsafe { device.alloc::<u8>(scan_workspace_bytes)? },
+                #[cfg(feature = "dkr-static-closure-probe")]
+                tile_sums: unsafe { device.alloc::<u32>(tiles)? },
             })
         }
 
@@ -665,6 +675,7 @@ mod cuda {
         /// # Safety
         /// `token_adapter_slots` and `topk_expert_ids` must be valid device pointers for this
         /// metadata shape and remain alive until the launch completes.
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub unsafe fn build(
             &mut self,
             token_adapter_slots: u64,
@@ -711,6 +722,194 @@ mod cuda {
             );
             check_status(status, "metadata build")
         }
+    }
+
+    // Typed metadata uses one U32 per 256 pair counts. All owned buffers
+    // and borrowed input spans are included in the conservative admission budget.
+    #[cfg(feature = "dkr-static-closure-probe")]
+    fn typed_metadata_workspace(l: RoutedLoraMetadataLayout) -> Result<usize> {
+        use mistralrs_kernel_runtime::universal::MAX_TENSOR_BYTES;
+        let tiles=l.num_pairs().div_ceil(256);
+        let words=[l.num_tokens(),l.num_routes(),l.num_routes(),l.num_pairs(),
+            l.num_pairs().checked_add(1).ok_or_else(|| candle_core::Error::msg("metadata offset overflow"))?,
+            l.num_pairs(),l.max_padded_routes(),l.max_blocks(),2,tiles]
+            .into_iter().try_fold(0usize, |a,b| a.checked_add(b))
+            .and_then(|v|v.checked_mul(4))
+            .ok_or_else(|| candle_core::Error::msg("metadata workspace byte overflow"))?;
+        if words>MAX_TENSOR_BYTES || l.block_size()!=16{
+            candle_core::bail!("routed metadata aggregate tensor budget or block size")
+        }
+        Ok(tiles)
+    }
+
+    #[cfg(feature = "dkr-static-closure-probe")]
+    mod typed_metadata {
+        use super::*;
+        use candle_core::{Device,cuda::cudarc::driver::PushKernelArg};
+        use crate::dkr_cuda::{catalog,LaunchPlanCache};
+        use mistralrs_kernel_runtime::{
+            universal::{Access,Argument,ElementType,LaunchRequest,Parameter},
+            universal_cuda::PrevalidatedLaunchPlan,
+        };
+        use std::cell::RefCell;
+        #[derive(Clone,Copy,PartialEq,Eq)]
+        struct Key { op:&'static str,layout:RoutedLoraMetadataLayout,grid:u32,context:usize,stream:usize }
+        thread_local!{static PLANS:RefCell<LaunchPlanCache<Key,PrevalidatedLaunchPlan>>=RefCell::new(LaunchPlanCache::new());}
+        pub(super) type View=(&'static str,Access,usize,u64);
+        fn err(e:impl std::fmt::Display)->candle_core::Error{candle_core::Error::msg(e.to_string())}
+        // Raw external inputs are still governed by the public unsafe build
+        // contract. Checked spans here do not establish allocation provenance.
+        pub(super) fn span(p:u64,n:usize)->Result<()> {
+            let bytes=n.checked_mul(4).ok_or_else(||err("metadata byte span overflow"))?;
+            if p==0||p%4!=0||n==0||p.checked_add(bytes as u64).is_none(){
+                candle_core::bail!("routed metadata pointer/span mismatch")
+            }
+            Ok(())
+        }
+        pub(super) unsafe fn launch(device:&CudaDevice,layout:RoutedLoraMetadataLayout,op:&'static str,
+            grid:usize,views:&[View],scalars:&[(&'static str,u32)])->Result<()> {
+            let grid=u32::try_from(grid).map_err(err)?;
+            if grid==0||grid>i32::MAX as u32{candle_core::bail!("routed metadata invalid grid")}
+            for &(_,_,n,p) in views{span(p,n)?;}
+            let stream=device.cuda_stream();
+            stream.context().bind_to_thread().map_err(err)?;
+            let dev=Device::Cuda(device.clone());
+            let key=Key{op,layout,grid,context:stream.context().cu_ctx() as usize,stream:stream.cu_stream() as usize};
+            PLANS.with(|cache|cache.borrow_mut().with_plan(key,&dev,||{
+                let mut params=Vec::new();let mut args=Vec::new();
+                for &(name,access,n,_) in views{
+                    let repr=Some(format!("routed_lora_{name}.v1"));
+                    params.push(Parameter::Tensor{name:name.into(),dtype:ElementType::U32,rank:1,access,representation:repr.clone()});
+                    args.push(Argument::Tensor{dtype:ElementType::U32,shape:vec![n],contiguous:true,start_offset:0,representation:repr});
+                }
+                for &(name,_) in scalars{
+                    params.push(Parameter::Scalar{name:name.into(),dtype:ElementType::U32});
+                    args.push(Argument::Scalar{dtype:ElementType::U32});
+                }
+                let entry=format!("dkr_routed_metadata_{op}_u32");
+                let mut request=LaunchRequest{operation:format!("quant.routed_metadata.{op}.u32.v1"),cc:0,args,grid:[grid,1,1],max_dynamic_shared_mem_bytes:0};
+                let p=catalog()?.prepare_for_device(&mut request,&dev).map_err(err)?;
+                if p.manifest.entry!=entry||p.manifest.implementation_id!=format!("cuda.{entry}.v1")||
+                    p.manifest.arguments!=params||p.manifest.block!=[256,1,1]||p.manifest.shared_mem_bytes!=0{
+                    candle_core::bail!("routed metadata exact ABI mismatch")
+                }
+                unsafe{p.prevalidate_launch_with_default_shared(&request,&dev,0)}.map_err(err)
+            },|plan|{
+                unsafe{plan.with_prevalidated_launch(|func,cfg|{
+                    let mut b=stream.launch_builder(func);
+                    for (_,_,_,p) in views{b.arg(p);}
+                    for (_,v) in scalars{b.arg(v);}
+                    b.launch(cfg)?;Ok(())
+                })}.map_err(err)
+            }))
+        }
+    }
+
+    #[cfg(feature = "dkr-static-closure-probe")]
+    impl RoutedLoraCudaMetadata {
+        /// Build on the allocation's stream, preserving the legacy metadata ABI.
+        ///
+        /// # Safety
+        /// Both external inputs must be valid, initialized U32 device spans
+        /// (num_tokens and num_routes), disjoint from all owned metadata,
+        /// on the same context and ordered on this stream. The caller must
+        /// retain them until completion. A failed build must not be consumed.
+        pub unsafe fn build(&mut self,token_adapter_slots:u64,topk_expert_ids:u64)->Result<()>{
+            use mistralrs_kernel_runtime::universal::Access::{Read,Write,ReadWrite};
+            use candle_core::cuda::cudarc::driver::DeviceSlice;
+            let l=self.layout;
+            let tiles=typed_metadata_workspace(l)?;
+            let stream=self.device.cuda_stream();
+            typed_metadata::span(token_adapter_slots,l.num_tokens())?;
+            typed_metadata::span(topk_expert_ids,l.num_routes())?;
+            // Hold exclusive pointer guards through all six ordered launches.
+            macro_rules! ptr {($field:ident,$n:expr,$p:ident,$guard:ident)=>{
+                if self.$field.len()!=$n||self.$field.stream().context().cu_ctx()!=stream.context().cu_ctx()||
+                    self.$field.stream().cu_stream()!=stream.cu_stream(){
+                    candle_core::bail!("routed metadata allocation span/context/stream mismatch")
+                }
+                let ($p,$guard)=self.$field.device_ptr_mut(&stream);
+            }}
+            ptr!(route_pair_ids,l.num_routes(),rp,_rp);
+            ptr!(pair_counts,l.num_pairs(),pc,_pc);
+            ptr!(pair_offsets,l.num_pairs()+1,po,_po);
+            ptr!(pair_cursors,l.num_pairs(),cu,_cu);
+            ptr!(sorted_route_ids,l.max_padded_routes(),sr,_sr);
+            ptr!(block_pair_ids,l.max_blocks(),bp,_bp);
+            ptr!(num_active_routes,1,ac,_ac);
+            ptr!(num_padded_routes,1,pd,_pd);
+            ptr!(tile_sums,tiles,ts,_ts);
+            let (r,p,z,b)=(l.num_routes(),l.num_pairs(),l.max_padded_routes(),l.max_blocks());
+            macro_rules! run {($op:literal,$grid:expr,$views:expr,$scalars:expr)=>{
+                unsafe{typed_metadata::launch(&self.device,l,$op,$grid,$views,$scalars)}?
+            }}
+            run!("reset",p.max(z).max(b).div_ceil(256),&[
+                ("pair_counts",Write,p,pc),("sorted_route_ids",Write,z,sr),("block_pair_ids",Write,b,bp),
+                ("num_active_routes",Write,1,ac),("num_padded_routes",Write,1,pd)],
+                &[("pairs",p as u32),("padded",z as u32),("blocks",b as u32)]);
+            run!("count",r.div_ceil(256),&[
+                ("token_adapter_slots",Read,l.num_tokens(),token_adapter_slots),("topk_expert_ids",Read,r,topk_expert_ids),
+                ("route_pair_ids",Write,r,rp),("pair_counts",ReadWrite,p,pc),("num_active_routes",ReadWrite,1,ac)],
+                &[("routes",r as u32),("top_k",l.top_k() as u32),("experts",l.num_experts() as u32),("slots",l.num_adapter_slots() as u32)]);
+            run!("scan_tiles",tiles,&[("pair_counts",Read,p,pc),("pair_offsets",Write,p+1,po),("tile_sums",Write,tiles,ts)],
+                &[("pairs",p as u32)]);
+            run!("scan_sums",1,&[("tile_sums",ReadWrite,tiles,ts)],&[("tiles",tiles as u32)]);
+            run!("finalize",tiles,&[("pair_counts",Read,p,pc),("tile_sums",Read,tiles,ts),("pair_offsets",ReadWrite,p+1,po),
+                ("pair_cursors",Write,p,cu),("block_pair_ids",ReadWrite,b,bp),("num_padded_routes",Write,1,pd)],
+                &[("pairs",p as u32),("blocks",b as u32)]);
+            run!("scatter",r.div_ceil(256),&[("route_pair_ids",Read,r,rp),("pair_offsets",Read,p+1,po),
+                ("pair_cursors",ReadWrite,p,cu),("sorted_route_ids",ReadWrite,z,sr)],
+                &[("routes",r as u32),("padded",z as u32)]);
+            Ok(())
+        }
+    }
+
+    #[cfg(all(test,feature = "dkr-static-closure-probe"))]
+    #[test]
+    fn typed_metadata_rebuild_and_scan_boundary()->Result<()>{
+        use candle_core::Device;
+        let dev=Device::new_cuda_with_stream(0)?;
+        let device=dev.as_cuda_device()?;
+        let l=RoutedLoraMetadataLayout::new(37,3,257,2)?;
+        assert_eq!(typed_metadata_workspace(l)?,3);
+        let mut metadata=RoutedLoraCudaMetadata::new(device,l)?;
+        let stream=device.cuda_stream();
+        for empty in [false,true]{
+            let slots=(0..37).map(|i|if empty||i%5==0{u32::MAX}else{(i%2) as u32}).collect::<Vec<_>>();
+            let experts=(0..111).map(|i|if i%7==0{u32::MAX}else{(i*31%257) as u32}).collect::<Vec<_>>();
+            let mut s=unsafe{device.alloc::<u32>(slots.len())?};
+            let mut e=unsafe{device.alloc::<u32>(experts.len())?};
+            device.memcpy_htod(&slots,&mut s)?;device.memcpy_htod(&experts,&mut e)?;
+            let (sp,_sg)=s.device_ptr(&stream);let (ep,_eg)=e.device_ptr(&stream);
+            unsafe{metadata.build(sp,ep)?;}
+            let ids=stream.clone_dtoh(metadata.route_pair_ids())?;
+            let counts=stream.clone_dtoh(metadata.pair_counts())?;
+            let offsets=stream.clone_dtoh(metadata.pair_offsets())?;
+            let sorted=stream.clone_dtoh(metadata.sorted_route_ids())?;
+            let blocks=stream.clone_dtoh(metadata.block_pair_ids())?;
+            let mut expected=vec![Vec::<u32>::new();514];
+            for i in 0..111{
+                let slot=slots[i/3];let expert=experts[i];
+                let pair=if slot<2&&expert<257{slot*257+expert}else{u32::MAX};
+                assert_eq!(ids[i],pair);
+                if pair!=u32::MAX{expected[pair as usize].push(i as u32);}
+            }
+            let mut offset=0usize;
+            for (p,group) in expected.iter().enumerate(){
+                assert_eq!(counts[p] as usize,group.len());assert_eq!(offsets[p] as usize,offset);
+                let mut got=sorted[offset..offset+group.len()].to_vec();got.sort_unstable();assert_eq!(&got,group);
+                let end=offset+group.len().div_ceil(16)*16;
+                assert!(sorted[offset+group.len()..end].iter().all(|&x|x==u32::MAX));
+                assert!(blocks[offset/16..end/16].iter().all(|&x|x==p as u32));
+                offset=end;
+            }
+            assert_eq!(offsets[514] as usize,offset);
+            assert!(sorted[offset..].iter().all(|&x|x==u32::MAX));
+            assert!(blocks[offset/16..].iter().all(|&x|x==u32::MAX));
+            assert_eq!(stream.clone_dtoh(metadata.num_padded_routes())?[0] as usize,offset);
+            assert_eq!(stream.clone_dtoh(metadata.num_active_routes())?[0] as usize,expected.iter().map(Vec::len).sum::<usize>());
+        }
+        Ok(())
     }
 
     #[derive(Clone, Copy, Debug)]

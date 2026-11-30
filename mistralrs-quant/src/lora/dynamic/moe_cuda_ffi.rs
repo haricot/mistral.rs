@@ -4,8 +4,10 @@ use half::{bf16, f16};
 use super::moe_cuda::RoutedLoraAdapterWeight;
 
 extern "C" {
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn routed_lora_metadata_workspace_size(num_experts: i32, num_adapter_slots: i32) -> usize;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_build_metadata(
         token_adapter_slots: *const u32,
         topk_expert_ids: *const u32,
