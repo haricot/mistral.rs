@@ -158,13 +158,16 @@ def self_test():
         except ValueError:negative+=1
         else:raise AssertionError("invalid SIMT geometry admitted")
     print(f"DKR_R126_S9C3A1C6_2B_AUDIT_SELF_TEST=PASS negative_cases={negative} oracle_cases={oracle()}")
-def audit(root):
-    prior=previous(root,routed_simt_closed=True)
-    require(prior["review_remaining"]==4 and prior["custom_remaining"]==2,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==4,"inventory drift")
+def audit(root,routed_wmma_closed=False):
+    prior=previous(root,routed_simt_closed=True,routed_wmma_closed=routed_wmma_closed)
+    expected_review=2 if routed_wmma_closed else 4
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==LORA+"moe_cuda_ffi.rs"]
-    require(len(records)==13 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==META|CLOSED and
-        {x["name"] for x in records if x["classification"].startswith("review_")}==WMMA,"exact routed SIMT/WMMA FFI partition")
+    expected_closed=META|CLOSED|WMMA if routed_wmma_closed else META|CLOSED
+    expected_open=set() if routed_wmma_closed else WMMA
+    require(len(records)==13 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==expected_closed and
+        {x["name"] for x in records if x["classification"].startswith("review_")}==expected_open,"exact routed SIMT/WMMA FFI partition")
     source=(root/PKG/"routed_simt.cu").read_text();build=module(root/PKG/"build.py")
     check_cuda(source,(root/"mistralrs-quant/kernels/lora/routed_moe_lora.cu").read_text())
     plans={}
@@ -199,11 +202,11 @@ def audit(root):
     require('Package { name: "routed-simt", source: "routed_simt.cu", fast_math: false }' in builder and
         'pkg.name == "routed-simt"' in builder,"Cudaforge registration")
     return dict(schema="dkr.r126.s9c3a1c6.2b.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=9,review_remaining=4,custom_remaining=2,vendor_pending_link=2,profiles_added_sm61=9,profiles_added_sm80=9,
+        guarded_symbols=9,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,profiles_added_sm61=9,profiles_added_sm80=9,
         images_added=1,plans=plans,projected_master_logical=prior["projected_master_logical"]+9,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],
         explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[]),
-        routed_simt_migrated=True,routed_wmma_migrated=False,legacy_math_preserved=True,descriptor_bytes=40,
+        routed_simt_migrated=True,routed_wmma_migrated=routed_wmma_closed,legacy_math_preserved=True,descriptor_bytes=40,
         retained_weight_owners=True,stream_keyed_cache=True,optional_presence_mask=True,hidden_f32=True,
         metadata_ready_gate=True,external_inputs_unsafe=True,no_inference_readback=True,oracle_cases=oracle(),
         compilation=False,link_qualified=False,numeric_qualified=False,graph_qualified=False,full_closure=False)

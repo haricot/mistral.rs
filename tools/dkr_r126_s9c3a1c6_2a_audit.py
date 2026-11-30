@@ -175,15 +175,16 @@ def self_test():
         except ValueError:negative+=1
         else:raise AssertionError("invalid workspace geometry admitted")
     print(f"DKR_R126_S9C3A1C6_2A_AUDIT_SELF_TEST=PASS negative_cases={negative} oracle_cases={oracle()}")
-def audit(root,routed_simt_closed=False):
-    prior=previous(root,routed_metadata_closed=True,routed_simt_closed=routed_simt_closed)
-    expected_review=4 if routed_simt_closed else 13
+def audit(root,routed_simt_closed=False, routed_wmma_closed=False):
+    prior=previous(root,routed_metadata_closed=True,routed_simt_closed=routed_simt_closed,routed_wmma_closed=routed_wmma_closed)
+    expected_review=2 if routed_wmma_closed else 4 if routed_simt_closed else 13
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==LORA+"moe_cuda_ffi.rs"]
     expected_closed=CLOSED|{f"launch_routed_lora_{op}_{dt}" for op in ("direct","grouped_shrink","grouped_expand") for dt in ("f32","f16","bf16")} if routed_simt_closed else CLOSED
+    if routed_wmma_closed:expected_closed|={"launch_routed_lora_grouped_wmma_f16","launch_routed_lora_grouped_wmma_bf16"}
     require(len(records)==13 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==expected_closed and
-            len([x for x in records if x["classification"].startswith("review_")])==(2 if routed_simt_closed else 11),"metadata/compute FFI partition")
+            len([x for x in records if x["classification"].startswith("review_")])==(0 if routed_wmma_closed else 2 if routed_simt_closed else 11),"metadata/compute FFI partition")
     source=(root/PKG/"routed_metadata.cu").read_text();build=module(root/PKG/"build.py")
     plans={}
     for cc in (61,80):

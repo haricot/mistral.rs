@@ -1613,6 +1613,59 @@ mod cuda {
         }
     }
 
+    #[cfg(all(test,feature = "dkr-static-closure-probe"))]
+    #[test]
+    fn typed_routed_wmma_rounding_and_tails()->Result<()>{
+        use candle_core::{Device,cuda::cudarc::driver::DeviceRepr};
+        fn run<T:DeviceRepr+Copy>(device:&CudaDevice,dt:DType,convert:impl Fn(f32)->T,back:impl Fn(T)->f32)->Result<()>{
+            let l=RoutedLoraMetadataLayout::new(3,2,2,1)?;
+            let (k,n,rank)=(19usize,131usize,17usize);
+            let p=RoutedLoraProjectionLayout::new(k,n,n,0,1,rank,RoutedLoraInputMode::TokenRows)?;
+            let stream=device.cuda_stream();
+            let x=(0..3*k).map(|i|(i%7) as f32-3.).collect::<Vec<_>>();
+            let mut a=vec![0f32;2*rank*k];let mut b=vec![0f32;2*n*rank];
+            for e in 0..2{for j in 0..rank{a[(e*rank+j)*k+j]=0.5;}
+                for c in 0..n{b[(e*n+c)*rank+c%rank]=if e==0{0.5}else{-0.5};}}
+            let mut av=unsafe{device.alloc::<T>(a.len())?};let mut bv=unsafe{device.alloc::<T>(b.len())?};
+            device.memcpy_htod(&a.iter().copied().map(&convert).collect::<Vec<_>>(),&mut av)?;
+            device.memcpy_htod(&b.iter().copied().map(&convert).collect::<Vec<_>>(),&mut bv)?;
+            let (ap,_ag)=av.device_ptr(&stream);let (bp,_bg)=bv.device_ptr(&stream);
+            let desc=RoutedLoraAdapterWeight{a:ap,b:bp,scales:0,rank:rank as u32,rank_stride:rank as u32,scale:0.5,flags:0};
+            let table=RoutedLoraCudaWeightTable::new(device,&[desc],1,1)?;
+            if !typed_simt::wmma_available(&table,l,p,dt)?{return Ok(())}
+            let mut meta=RoutedLoraCudaMetadata::new(device,l)?;
+            let slots=[0u32,u32::MAX,0];let experts=[0u32,1,0,1,1,u32::MAX];
+            let mut sv=unsafe{device.alloc::<u32>(3)?};let mut ev=unsafe{device.alloc::<u32>(6)?};
+            device.memcpy_htod(&slots,&mut sv)?;device.memcpy_htod(&experts,&mut ev)?;
+            let (sp,_sg)=sv.device_ptr(&stream);let (ep,_eg)=ev.device_ptr(&stream);
+            unsafe{meta.build(sp,ep)?;}
+            let mut xv=unsafe{device.alloc::<T>(x.len())?};let mut yv=unsafe{device.alloc::<T>(6*n)?};
+            device.memcpy_htod(&x.iter().copied().map(&convert).collect::<Vec<_>>(),&mut xv)?;
+            device.memcpy_htod(&vec![convert(1.0);6*n],&mut yv)?;
+            let (xp,_xg)=xv.device_ptr(&stream);
+            {
+                let (yp,_yg)=yv.device_ptr_mut(&stream);
+                // No global hidden allocation: success requires the WMMA route.
+                unsafe{launch_routed_lora_grouped(&meta,&table,RoutedLoraGroupedLaunch{
+                    input:xp,hidden:0,output:yp,route_input_rows:0,route_output_rows:0,route_output_scales:0,
+                    dtype:dt,projection:p,weight_slice_offset:0})?;}
+            }
+            let got=stream.clone_dtoh(&yv).map_err(|e|candle_core::Error::msg(e.to_string()))?;
+            for r in 0..6{for c in 0..n{
+                let want=if slots[r/2]==u32::MAX||experts[r]>=2{1.0}else{
+                    let sign=if experts[r]==0{1.0}else{-1.0};
+                    1.0+sign*x[(r/2)*k+c%rank]*0.125
+                };
+                assert_eq!(back(got[r*n+c]),back(convert(want)));
+            }}
+            Ok(())
+        }
+        let dev=Device::new_cuda_with_stream(0)?;
+        let device=dev.as_cuda_device()?;
+        run(device,DType::F16,half::f16::from_f32,half::f16::to_f32)?;
+        run(device,DType::BF16,half::bf16::from_f32,half::bf16::to_f32)
+    }
+
     pub use self::RoutedLoraCudaMetadata as Metadata;
     pub use self::RoutedLoraCudaWeightTable as WeightTable;
     pub use self::RoutedLoraDirectLaunch as DirectLaunch;
