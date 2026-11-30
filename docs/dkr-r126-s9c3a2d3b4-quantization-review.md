@@ -18,3 +18,11 @@ The cumulative ledger reconciles all 82 families and retains every
 unreviewed identity. Reviewed source blobs are pinned. No runtime, Rust
 producer, CUDA, lockfile or CI configuration changes. No compilation or
 real-model closure is claimed.
+
+## Source pin correction
+
+The quant MoE adapter pin was transcribed with two hexadecimal characters
+missing. All 25 pins were compared against the immutable Git tree of
+99c1bdd0; only this pin differed. Validate full SHA-1 syntax in the self-test
+and reject source drift before running the cumulative inventories. No
+identity, envelope, or architecture contract has been relaxed.

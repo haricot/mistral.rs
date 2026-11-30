@@ -3,6 +3,7 @@
 import argparse
 import itertools
 import json
+import re
 from pathlib import Path
 from collections import defaultdict
 import dkr_r126_s9c3a2a_audit as inventory
@@ -24,7 +25,7 @@ REVIEW={Q+p+".rs":h for p,h in (
     ("embedding/cuda_dynamic","742048eb209496afad156b45cd8ba143e1dbfd27"),
     ("embedding/packing_dynamic","c18e4ea4383db4520e31e9c2691e5a90571a2c9a"),
     ("cuda_memory_dynamic","360475f9c5807b3bdcb65d88c7831711f34d5021"),
-    ("moe/typed_cuda","4eb53e7bbb28d4fc8626a02ff1fa0ff7a81a6"),
+    ("moe/typed_cuda","4eb53e7bbb28d4fc8626a02ff1fa0ff7a81a41a6"),
     ("gguf/mmq_dynamic","b93a5b28fe387f428f879d1cf90ba4e7a71e0e99"),
     ("gguf/mmvq_dynamic","b83f5f4b22152706a3a3487e8166350220061e40"),
     ("gguf/moe_dynamic","4a7ce76eba0628835f83368343be02ccbafc8ba3"),
@@ -165,14 +166,23 @@ def local_relations(cc,available):
                         dependency_rule=False))
     return out
 
+def validate_pins(pins):
+    require(len(pins)==25,"reviewed source count drift")
+    for path,digest in pins.items():
+        require(re.fullmatch(r"[0-9a-f]{40}",digest) is not None,
+                "malformed reviewed Git blob SHA-1: "+path)
+
 def audit(root,explicit=None):
+    validate_pins(REVIEW)
     snap=inventory.source_snapshot(root)
     head=inventory.git(root,"rev-parse","HEAD")
+    # Fail before running expensive cumulative inventories.
+    for path,digest in REVIEW.items():
+        actual=census.blob((root/path).read_bytes())
+        require(actual==digest,"reviewed source changed: "+path+" expected="+digest+" actual="+actual)
     prior=previous.audit(root,explicit)
     plans=inventory.audit(root)
     require(all(r["source_head"]==head and all(r[k]==v for k,v in snap.items()) for r in (prior,plans)),"provenance mismatch")
-    for path,digest in REVIEW.items():
-        require(census.blob((root/path).read_bytes())==digest,"reviewed source changed: "+path)
     reports={}
     for cc,target in plans["targets"].items():
         families=defaultdict(set)
@@ -207,6 +217,13 @@ def audit(root,explicit=None):
         native_verified=False,consumer_reachability_proven=False,real_model_coverage_proven=False,full_closure=False)
 
 def self_test():
+    validate_pins(REVIEW)
+    bad=dict(REVIEW)
+    path=Q+"moe/typed_cuda.rs"
+    bad[path]=bad[path][:-2]
+    try: validate_pins(bad)
+    except ValueError: pass
+    else: raise AssertionError("truncated source pin accepted")
     for cc in (61,80):
         exact=exact_contracts(cc)
         require(len(exact["marlin"])==(144 if cc==80 else 0),"Marlin matrix drift")
@@ -231,7 +248,7 @@ def self_test():
             try: reconcile(bad,cc)
             except ValueError: pass
             else: raise AssertionError("invalid contract accepted: "+f)
-    print("DKR_R126_S9C3A2D3B4_SELF_TEST=PASS targets=2 reviewed_families=31 negative_cases=8")
+    print("DKR_R126_S9C3A2D3B4_SELF_TEST=PASS targets=2 reviewed_families=31 negative_cases=9")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
