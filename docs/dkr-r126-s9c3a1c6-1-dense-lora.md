@@ -1,0 +1,3 @@
+# S9C.3A.1C.6.1 — Typed Dynamic Dense LoRA
+
+Four flat profiles (F16/BF16 × shrink/expand_add), one image per architecture, block 256, max nine arguments, no dynamic shared memory. Preserve legacy PairOps, warp reductions, per-pair FP32 products, hidden and delta dtype rounding, scale rounding and base add. Rank remains a scalar (1..128 in the adapter). The expand scalar scale_bits transports the rounded f32 bit pattern exactly. The shrink reduction retains its eight static shared floats. No Tensor Core prerequisite, no host launcher. Add row bounds guards to the extracted device bodies; unique/disjoint route indices are still required by the host. Cudaforge uses fast_math=false. No compilation or GPU evidence. Projected SM61 4527 logical / 572 physical.
