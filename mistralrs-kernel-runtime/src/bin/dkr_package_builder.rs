@@ -5,7 +5,7 @@
 //! already compiled PTX; this preserves the versioned typed manifests.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
@@ -104,13 +104,14 @@ const PACKAGES: &[Package] = &[
     Package { name: "attention-prep", source: "attention_prep.cu", fast_math: false },
 ];
 
-fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>), Box<dyn std::error::Error>> {
+fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>, Option<PathBuf>), Box<dyn std::error::Error>> {
     let mut cc: Option<usize> = None;
     let mut output = PathBuf::from("kernel-packages/build/cuda");
     let mut python = String::from("python3");
     let mut cubin = false;
     let mut pair_existing = false;
     let mut family: Option<String> = None;
+    let mut consolidate_to: Option<PathBuf> = None;
     let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--cubin" {
@@ -128,6 +129,7 @@ fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>), 
             "--output" => output = PathBuf::from(value),
             "--python" => python = value,
             "--family" => family = Some(value),
+            "--consolidate-to" => consolidate_to = Some(PathBuf::from(value)),
             other => return Err(format!("unknown option {other}").into()),
         }
     }
@@ -141,7 +143,10 @@ fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>), 
     if pair_existing && family.is_some() {
         return Err("--family cannot be combined with --pair-existing; use an isolated output root".into());
     }
-    Ok((cc, output, python, cubin, pair_existing, family))
+    if family.is_some() && consolidate_to.is_some() {
+        return Err("--consolidate-to requires a full master staging tree".into());
+    }
+    Ok((cc, output, python, cubin, pair_existing, family, consolidate_to))
 }
 
 fn compile_ptx(
@@ -312,8 +317,103 @@ fn stage_cubins(root: &Path, cc: usize) -> Result<usize, Box<dyn std::error::Err
     Ok(compiled.len())
 }
 
+// Master inspection deliberately does not call KernelCatalog::discover:
+// it can exceed the active logical and pre-consolidation physical limits.
+type MasterRows = BTreeMap<(String, String, u32), serde_json::Value>;
+
+fn verified_master_rows(root: &Path, cc: usize) -> Result<(usize, MasterRows), Box<dyn std::error::Error>> {
+    use mistralrs_kernel_runtime::universal::MAX_DISCOVERY_DEPTH;
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    let mut rows = MasterRows::new();
+    let mut physical = 0usize;
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err("symlink in master staging tree".into());
+            }
+            if depth == 0 && entry.file_name() == "_cudaforge_cache" {
+                if !kind.is_dir() { return Err("invalid Cudaforge cache".into()); }
+                continue;
+            }
+            if entry.file_name() == "dkr-active-scope.json" {
+                return Err("active scope is not a master staging tree".into());
+            }
+            if kind.is_dir() {
+                if depth >= MAX_DISCOVERY_DEPTH { return Err("master discovery depth exceeded".into()); }
+                pending.push((entry.path(), depth + 1));
+            } else if kind.is_file() && entry.file_name() == "manifest.json" {
+                physical += 1;
+                for profile in VerifiedKernel::read_package(&entry.path())? {
+                    let m = &profile.manifest;
+                    if m.target_cc as usize != cc { return Err("master target mismatch".into()); }
+                    let key = (m.operation.clone(), m.implementation_id.clone(), m.target_cc);
+                    if rows.insert(key, serde_json::to_value(m)?).is_some() {
+                        return Err("duplicate master profile identity".into());
+                    }
+                    if rows.len() > 262144 { return Err("master metadata bound exceeded".into()); }
+                }
+            }
+        }
+    }
+    if rows.is_empty() { return Err("empty master staging tree".into()); }
+    Ok((physical, rows))
+}
+
+fn consolidate_master(
+    python: &str, repo: &Path, raw: &Path, destination: &Path, cc: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use mistralrs_kernel_runtime::universal::MAX_DISCOVERED_PACKAGES;
+    if destination.exists() || destination.symlink_metadata().is_ok() {
+        return Err("consolidated output must be fresh".into());
+    }
+    let raw = raw.canonicalize()?;
+    let parent = destination.parent().ok_or("no consolidation output parent")?;
+    // Check ancestry before creating directories in the raw tree.
+    let mut ancestor = parent;
+    while !ancestor.exists() {
+        ancestor = ancestor.parent().ok_or("no existing output ancestor")?;
+    }
+    let candidate = ancestor.canonicalize()?.join(destination.strip_prefix(ancestor)?);
+    if candidate.starts_with(&raw) || raw.starts_with(&candidate) {
+        return Err("consolidation output overlaps raw staging tree".into());
+    }
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    let destination = parent.join(destination.file_name().ok_or("no output filename")?);
+    if destination.starts_with(&raw) || raw.starts_with(&destination) {
+        return Err("consolidation output overlaps raw staging tree".into());
+    }
+    let (before_count, before) = verified_master_rows(&raw, cc)?;
+    let pending = parent.join(format!(".dkr-consolidate-{}-sm{cc}", std::process::id()));
+    fs::create_dir(&pending)?;
+    let staged = pending.join("catalogue");
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let status = Command::new(python)
+            .arg(repo.join("tools/dkr_r126_s9c3a2b_consolidate.py"))
+            .arg("--input").arg(&raw)
+            .arg("--output").arg(&staged)
+            .args(["--cc", &cc.to_string()])
+            .current_dir(repo).status()?;
+        if !status.success() { return Err(format!("physical consolidation failed: {status}").into()); }
+        let (after_count, after) = verified_master_rows(&staged, cc)?;
+        if before != after || after_count > MAX_DISCOVERED_PACKAGES || after_count > before_count {
+            return Err("consolidation changed verified profiles or exceeded physical budget".into());
+        }
+        if destination.exists() || destination.symlink_metadata().is_ok() {
+            return Err("consolidated output already exists".into());
+        }
+        fs::rename(&staged, &destination)?;
+        println!("DKR_CUDAFORGE_MASTER_CONSOLIDATED=STAGED target_cc={cc} logical={} physical_before={before_count} physical_after={after_count} native_packages_verified=true active_scope_qualified=false", after.len());
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&pending);
+    result
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let (cc, requested_output, python, cubin, pair_existing, family) = parse_args()?;
+    let (cc, requested_output, python, cubin, pair_existing, family, consolidate_to) = parse_args()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().ok_or("no repository root")?;
     let output = if requested_output.is_absolute() {
@@ -621,6 +721,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if cubin {
         let images = stage_cubins(&output.join(format!("sm{cc}")), cc)?;
         println!("DKR_CUDAFORGE_CUBIN_PAIRED=STAGED target_cc={cc} images={images}");
+    }
+    if let Some(requested) = consolidate_to {
+        let destination = if requested.is_absolute() { requested } else { root.join(requested) };
+        consolidate_master(&python, root, &output.join(format!("sm{cc}")),
+            &destination.join(format!("sm{cc}")), cc)?;
     }
     println!("DKR_CUDAFORGE_PACKAGES=STAGED target_cc={cc} families={}", if pair_existing { 0 } else if family.is_some() { 1 } else { PACKAGES.len() });
     Ok(())
