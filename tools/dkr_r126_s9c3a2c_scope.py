@@ -167,11 +167,15 @@ def native_resolve(resolver,descriptor,dependencies,inventory,expected):
         require(spec==expected,"Rust selection differs from oracle")
         return spec
 
-def source_audit(root,resolver=None):
+def source_audit(root,resolver=None,prior=None):
     snap=source_snapshot(root)
     head=git(root,"rev-parse","HEAD")
-    prior=previous(root)
-    require(prior["source_head"]==head,"prior source mismatch")
+    if prior is None:
+        prior=previous(root)
+    require(prior["source_head"]==head and all(prior[k]==v for k,v in snap.items())
+            and prior["limits"]==limits(root) and prior["compilation"] is False
+            and prior["registered_families"]==82 and not prior["unregistered_tracked_stampers"],
+            "prior source mismatch")
     lim=prior["limits"]
     reports={}
     for cc,want in physical.BASELINE.items():
@@ -192,7 +196,7 @@ def source_audit(root,resolver=None):
                     spec=native_resolve(resolver,descriptor,deps,inventory,spec)
                 r=materialize(base,records,manifests,inventory,descriptor,deps,spec,tmp/f"active-{i}",lim)
                 covered.update(scope.identity(p) for p in spec["profiles"])
-                cases.append(r)
+                cases.append(dict(**r,selected_identities=spec["profiles"]))
             require(covered==set(records),"fixture union does not cover master")
             failures=0
             d,deps=scenarios(inventory)[0]
