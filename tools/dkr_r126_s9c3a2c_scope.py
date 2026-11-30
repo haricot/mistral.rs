@@ -156,7 +156,18 @@ def scenarios(inventory):
     cases.append((d,deps))
     return cases
 
-def source_audit(root):
+def native_resolve(resolver,descriptor,dependencies,inventory,expected):
+    with tempfile.TemporaryDirectory(prefix="dkr-bound-resolver-") as tmp:
+        tmp=Path(tmp)
+        for name,obj in (("inventory",inventory),("descriptor",descriptor),("dependencies",dependencies)):
+            (tmp/(name+".json")).write_bytes(canonical(obj))
+        subprocess.run([str(resolver.resolve(strict=True)),"--bound",str(tmp/"descriptor.json"),
+            str(tmp/"inventory.json"),str(tmp/"dependencies.json"),str(tmp/"selection.json")],check=True)
+        spec=scope.decode(scope.read(tmp/"selection.json",scope.MAX_SELECTION_BYTES))
+        require(spec==expected,"Rust selection differs from oracle")
+        return spec
+
+def source_audit(root,resolver=None):
     snap=source_snapshot(root)
     head=git(root,"rev-parse","HEAD")
     prior=previous(root)
@@ -177,6 +188,8 @@ def source_audit(root):
             cases=[]
             for i,(descriptor,deps) in enumerate(scenarios(inventory)):
                 spec=oracle(descriptor,deps,inventory,lim["logical"])
+                if resolver is not None:
+                    spec=native_resolve(resolver,descriptor,deps,inventory,spec)
                 r=materialize(base,records,manifests,inventory,descriptor,deps,spec,tmp/f"active-{i}",lim)
                 covered.update(scope.identity(p) for p in spec["profiles"])
                 cases.append(r)
@@ -197,10 +210,35 @@ def source_audit(root):
             reject(lambda:oracle(dict(d,request_requirements=[req("missing.operation")]),deps,inventory))
             reject(lambda:oracle(d,deps+[deps[0]],inventory))
             reject(lambda:oracle(d,deps,inventory,1))
+            real_op=inventory["profiles"][0]["operation"]
+            reject(lambda:oracle(dict(d,request_requirements=[req(real_op,["missing.impl"])]),deps,inventory))
+            reject(lambda:oracle(d,deps+[dict(profile=ident(("missing.op","missing.impl",cc)),requires=[])],inventory))
+            reject(lambda:oracle(dict(d,unresolved=["unknown.quantization"]),deps,inventory))
             spec=oracle(d,deps,inventory)
             reject(lambda:materialize(base,records,manifests,inventory,d,deps,
                     dict(spec,profiles=spec["profiles"][:-1]),tmp/"bad-selection",lim))
             require(not (tmp/"bad-selection").exists(),"bad selection published")
+            # Modify an unselected manifest row with a valid alternative block.
+            # The old descriptor must not bind to the new revision even when the
+            # modified row would never be copied into this active scope.
+            unselected=set(records)-{scope.identity(p) for p in spec["profiles"]}
+            require(unselected,"fixture has no excluded profiles")
+            key=min(unselected)
+            path=records[key][0]
+            raw_manifest=path.read_bytes()
+            value=scope.decode(raw_manifest)
+            rows=value["profiles"] if value["schema"]==scope.SHARD else [value]
+            row=next(r for r in rows if scope.identity(r)==key)
+            row["block"]=[64,1,1] if row["block"]!=[64,1,1] else [32,1,1]
+            path.write_bytes(canonical(value))
+            try:
+                changed=master(base,cc,lim)[3]
+                require(changed["catalog_revision"]!=inventory["catalog_revision"],"master revision failed to detect drift")
+                reject(lambda:oracle(d,deps,changed))
+                reject(lambda:materialize(base,records,manifests,inventory,d,deps,spec,tmp/"stale",lim))
+                require(not (tmp/"stale").exists(),"stale scope published")
+            finally:
+                path.write_bytes(raw_manifest)
             all_ops=sorted({p["operation"] for p in inventory["profiles"]})
             full=descriptor_for(inventory,[req(op) for op in all_ops],"fixture-full")
             if want[0]>lim["logical"]:
@@ -209,10 +247,10 @@ def source_audit(root):
                 require(len(oracle(full,[],inventory,lim["logical"])["profiles"])==want[0],"full scope fit")
             reports[str(cc)]=dict(master_revision=inventory["catalog_revision"],master_profiles=want[0],
                 master_manifests=want[2],covered_profiles=len(covered),cases=cases,negative_cases=failures)
-            print(f"DKR_R126_S9C3A2C_TARGET cc={cc} master={want[0]} manifests={want[2]} fixture_scopes={len(cases)} union={len(covered)} max_active={max(r['active_profiles'] for r in cases)} negative_cases={failures} native_resolver_executed=false",flush=True)
+            print(f"DKR_R126_S9C3A2C_TARGET cc={cc} master={want[0]} manifests={want[2]} fixture_scopes={len(cases)} union={len(covered)} max_active={max(r['active_profiles'] for r in cases)} negative_cases={failures} native_resolver_executed={str(resolver is not None).lower()}",flush=True)
     require(head==git(root,"rev-parse","HEAD") and snap==source_snapshot(root),"source changed during scope audit")
     return dict(schema="dkr.r126.s9c3a2c.source.v1",source_head=head,**snap,targets=reports,
-                compilation=False,synthetic_artifacts=True,native_resolver_executed=False,
+                compilation=False,synthetic_artifacts=True,native_resolver_executed=resolver is not None,
                 real_model_coverage_proven=False,link_qualified=False,full_closure=False)
 
 def main():
@@ -230,8 +268,8 @@ def main():
     p.add_argument("--json-out",type=Path)
     a=p.parse_args()
     if a.source_audit:
-        result=source_audit(a.source_root.resolve())
-        print("DKR_R126_S9C3A2C_SOURCE=COMPLETE synthetic_artifacts=true compilation=false native_resolver_executed=false real_model_coverage_proven=false full_closure=false")
+        result=source_audit(a.source_root.resolve(),a.resolver)
+        print(f"DKR_R126_S9C3A2C_SOURCE=COMPLETE synthetic_artifacts=true compilation=false native_resolver_executed={str(a.resolver is not None).lower()} real_model_coverage_proven=false full_closure=false")
     else:
         require(a.cc is not None,"--cc required")
         lim=limits(a.source_root.resolve())
@@ -247,14 +285,7 @@ def main():
         descriptor=scope.decode(scope.read(a.descriptor,8*1024*1024))
         dependencies=scope.decode(scope.read(a.dependencies,32*1024*1024))
         expected=oracle(descriptor,dependencies,inventory,lim["logical"])
-        with tempfile.TemporaryDirectory(prefix="dkr-bound-resolver-") as tmp:
-            tmp=Path(tmp)
-            for name,obj in (("inventory",inventory),("descriptor",descriptor),("dependencies",dependencies)):
-                (tmp/(name+".json")).write_bytes(canonical(obj))
-            subprocess.run([str(a.resolver.resolve(strict=True)),"--bound",str(tmp/"descriptor.json"),
-                str(tmp/"inventory.json"),str(tmp/"dependencies.json"),str(tmp/"selection.json")],check=True)
-            spec=scope.decode(scope.read(tmp/"selection.json",scope.MAX_SELECTION_BYTES))
-            require(spec==expected,"Rust selection differs from oracle")
+        spec=native_resolve(a.resolver,descriptor,dependencies,inventory,expected)
         result=materialize(base,records,manifests,inventory,descriptor,dependencies,spec,a.materialize,lim)
         result["native_resolver_executed"]=True
         print("DKR_R126_BOUND_SCOPE=STAGED real_model_coverage_proven=false")
