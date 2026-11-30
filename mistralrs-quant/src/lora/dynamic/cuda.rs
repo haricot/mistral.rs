@@ -667,6 +667,47 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    #[test]
+    fn typed_dense_lora_rank_tails_and_private_output() -> candle_core::Result<()> {
+        use super::super::{LoraLayerRegistry, LoraLinearSpec, LoraSiteKey, LoraWeights};
+        let device = candle_core::Device::new_cuda_with_stream(0)?;
+        let (rows,k,n)=(5usize,6usize,11usize);
+        for dt in [DType::F16,DType::BF16] {
+            let registry=LoraLayerRegistry::new();
+            let site=registry.register(LoraSiteKey::new("dense_typed"), LoraLinearSpec::replicated(k,n),dt,device.clone())?;
+            registry.finalize()?;
+            for rank in [1usize,3,31,32,33,127,128] {
+                let mut execution=LoraExecution::new(registry.runtime_id(),vec![Some(0),None,Some(1),Some(0),Some(1)]);
+                let x=(0..(rows+1)*k).map(|i|((i%7) as f32-3.)/2.).collect::<Vec<_>>();
+                let input=cuda_tensor(&x,&[rows+1,k],dt,&device)?.narrow(0,1,rows)?;
+                let base_data=(0..(rows+1)*n).map(|i|((i%9) as f32-4.)/4.).collect::<Vec<_>>();
+                let base=cuda_tensor(&base_data,&[rows+1,n],dt,&device)?.narrow(0,1,rows)?;
+                let mut want=base_data[n..].to_vec();
+                for (slot,active,r,scale) in [(0u32,[0usize,3],rank,0.5f64),(1u32,[2usize,4],3usize,-0.25)]{
+                    let mut a=vec![0f32;(r+1)*k];
+                    let mut b=vec![0f32;(n+1)*r];
+                    for j in 0..r.min(2) {a[(j+1)*k+j]=1.;}
+                    for c in 0..n {for j in 0..r.min(2) {b[(c+1)*r+j]=if (c+j)%2==0{1.}else{-1.};}}
+                    for row in active {for c in 0..n {
+                        let delta=(0..r.min(2)).map(|j|x[(row+1)*k+j]*b[(c+1)*r+j]).sum::<f32>();
+                        want[row*n+c]+=delta*scale as f32;
+                    }}
+                    let a=cuda_tensor(&a,&[r+1,k],dt,&device)?.narrow(0,1,r)?;
+                    let b=cuda_tensor(&b,&[n+1,r],dt,&device)?.narrow(0,1,n)?;
+                    execution.insert(&site,slot,LoraWeights::new(a,b,scale)?)?;
+                }
+                let got=try_add_delta_cuda(&execution,&site,&input,&base)?.expect("typed dense LoRA admitted");
+                assert_eq!(got.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,want);
+                assert_eq!(base.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,base_data[n..]);
+                // Cache reuse must not retain or accumulate into a previous output.
+                let second=try_add_delta_cuda(&execution,&site,&input,&base)?.expect("typed dense LoRA cached route");
+                assert_eq!(second.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,want);
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "cuda")]
     #[test]
     fn cuda_prefill_and_decode_match_reference_for_mixed_slots() -> candle_core::Result<()> {

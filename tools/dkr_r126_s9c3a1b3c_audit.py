@@ -253,7 +253,7 @@ def self_test():
     require(any(r.guard(i) for i,t in enumerate(r.ts) if t=="qwen4_qsa_finalize"),"local fence fixture")
     print(f"DKR_R126_S9C3A1B3C_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False, marlin_repack_closed=False, marlin_gemm_closed=False):
+def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False, marlin_repack_closed=False, marlin_gemm_closed=False, dense_lora_closed=False):
     r=inventory(root)
     require(r["previous_inventory_closed"]==60 and r["previous_inventory_residual"]==0,"prior closure")
     require(sum(r["extern_counts"].values())==491,"baseline extern inventory drift")
@@ -300,7 +300,13 @@ def audit(root, qsa_read_closed=False, quant_macros_closed=False, hqq_bnb_closed
         closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/gptq/marlin_ffi.rs" and x["name"] in names]
         require(len(closed)==4 and {x["name"] for x in closed}==names and
                 all(x["classification"]=="local_cfg_excluded" for x in closed),"Marlin GEMM successor fences")
-    expected_review=17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
+    require(not dense_lora_closed or marlin_gemm_closed,"Dense LoRA successor requires Marlin closure")
+    if dense_lora_closed:
+        path="mistralrs-quant/src/lora/dynamic/cuda_ffi.rs"
+        closed=[x for x in r["extern_inventory"] if x["path"]==path]
+        require(len(closed)==2 and {x["name"] for x in closed}=={"launch_dynamic_lora_f16","launch_dynamic_lora_bf16"} and
+                all(x["classification"]=="module_cfg_excluded" for x in closed) and path in r["module_exclusions"],"Dense LoRA successor fence")
+    expected_review=15 if dense_lora_closed else 17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else (51 if qsa_read_closed else 53)))
     if embedding_gather_closed:
         closed=[x for x in r["extern_inventory"] if x["path"]=="mistralrs-quant/src/embedding/cuda.rs"]
         require(len(closed)==1 and closed[0]["name"]=="mistralrs_gather_rows" and

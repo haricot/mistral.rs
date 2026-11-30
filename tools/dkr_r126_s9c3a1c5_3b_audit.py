@@ -179,10 +179,11 @@ def self_test():
     else:raise AssertionError("missing catalog admitted")
     print(f"DKR_R126_S9C3A1C5_3B_AUDIT_SELF_TEST=PASS negative_cases={negative} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,marlin_gemm_closed=True)
-    require(prior["review_remaining"]==17 and prior["custom_remaining"]==15,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==17,"inventory drift")
+def audit(root,dense_lora_closed=False):
+    prior=previous(root,marlin_gemm_closed=True,dense_lora_closed=dense_lora_closed)
+    expected_review=15 if dense_lora_closed else 17
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==Q+"gptq/marlin_ffi.rs"]
     require(len(records)==6 and {x["name"] for x in records}==REPACK|GEMM and
         all(x["classification"]=="local_cfg_excluded" for x in records),"six exact legacy Marlin fences")
@@ -235,7 +236,7 @@ def audit(root):
     require('#[cfg(not(feature = "dkr-static-closure-probe"))]\nimpl candle::CustomOp3 for MarlinMatMul' in backend and
             '#[cfg(not(feature = "dkr-static-closure-probe"))]\npub fn marlin_matmul(' in backend,"legacy GEMM launcher excluded")
     return dict(schema="dkr.r126.s9c3a1c5.3b.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=4,review_remaining=17,custom_remaining=15,vendor_pending_link=2,
+        guarded_symbols=4,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=0,images_added_sm61=0,profiles_added_sm80=0,images_added_sm80=0,
         reused_marlin_profiles=144,reused_marlin_gemm_profiles=132,projected_master_logical=prior["projected_master_logical"],
         projected_master_physical_upper=prior["projected_master_physical_upper"],active_limits=prior["active_limits"],
