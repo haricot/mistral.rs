@@ -820,6 +820,7 @@ mod cuda {
             let l=self.layout;
             let tiles=typed_metadata_workspace(l)?;
             let stream=self.device.cuda_stream();
+            stream.context().bind_to_thread().map_err(|e| candle_core::Error::msg(e.to_string()))?;
             typed_metadata::span(token_adapter_slots,l.num_tokens())?;
             typed_metadata::span(topk_expert_ids,l.num_routes())?;
             // Hold exclusive pointer guards through all six ordered launches.
@@ -851,7 +852,7 @@ mod cuda {
                 ("token_adapter_slots",Read,l.num_tokens(),token_adapter_slots),("topk_expert_ids",Read,r,topk_expert_ids),
                 ("route_pair_ids",Write,r,rp),("pair_counts",ReadWrite,p,pc),("num_active_routes",ReadWrite,1,ac)],
                 &[("routes",r as u32),("top_k",l.top_k() as u32),("experts",l.num_experts() as u32),("slots",l.num_adapter_slots() as u32)]);
-            run!("scan_tiles",tiles,&[("pair_counts",Read,p,pc),("pair_offsets",Write,p+1,po),("tile_sums",Write,tiles,ts)],
+            run!("scan_tiles",tiles,&[("pair_counts",Read,p,pc),("pair_offsets",Write,p,po),("tile_sums",Write,tiles,ts)],
                 &[("pairs",p as u32)]);
             run!("scan_sums",1,&[("tile_sums",ReadWrite,tiles,ts)],&[("tiles",tiles as u32)]);
             run!("finalize",tiles,&[("pair_counts",Read,p,pc),("tile_sums",Read,tiles,ts),("pair_offsets",ReadWrite,p+1,po),
@@ -882,11 +883,11 @@ mod cuda {
             device.memcpy_htod(&slots,&mut s)?;device.memcpy_htod(&experts,&mut e)?;
             let (sp,_sg)=s.device_ptr(&stream);let (ep,_eg)=e.device_ptr(&stream);
             unsafe{metadata.build(sp,ep)?;}
-            let ids=stream.clone_dtoh(metadata.route_pair_ids())?;
-            let counts=stream.clone_dtoh(metadata.pair_counts())?;
-            let offsets=stream.clone_dtoh(metadata.pair_offsets())?;
-            let sorted=stream.clone_dtoh(metadata.sorted_route_ids())?;
-            let blocks=stream.clone_dtoh(metadata.block_pair_ids())?;
+            let ids=stream.clone_dtoh(metadata.route_pair_ids()).map_err(|e| candle_core::Error::msg(e.to_string()))?;
+            let counts=stream.clone_dtoh(metadata.pair_counts()).map_err(|e| candle_core::Error::msg(e.to_string()))?;
+            let offsets=stream.clone_dtoh(metadata.pair_offsets()).map_err(|e| candle_core::Error::msg(e.to_string()))?;
+            let sorted=stream.clone_dtoh(metadata.sorted_route_ids()).map_err(|e| candle_core::Error::msg(e.to_string()))?;
+            let blocks=stream.clone_dtoh(metadata.block_pair_ids()).map_err(|e| candle_core::Error::msg(e.to_string()))?;
             let mut expected=vec![Vec::<u32>::new();514];
             for i in 0..111{
                 let slot=slots[i/3];let expert=experts[i];
@@ -906,8 +907,8 @@ mod cuda {
             assert_eq!(offsets[514] as usize,offset);
             assert!(sorted[offset..].iter().all(|&x|x==u32::MAX));
             assert!(blocks[offset/16..].iter().all(|&x|x==u32::MAX));
-            assert_eq!(stream.clone_dtoh(metadata.num_padded_routes())?[0] as usize,offset);
-            assert_eq!(stream.clone_dtoh(metadata.num_active_routes())?[0] as usize,expected.iter().map(Vec::len).sum::<usize>());
+            assert_eq!(stream.clone_dtoh(metadata.num_padded_routes()).map_err(|e| candle_core::Error::msg(e.to_string()))?[0] as usize,offset);
+            assert_eq!(stream.clone_dtoh(metadata.num_active_routes()).map_err(|e| candle_core::Error::msg(e.to_string()))?[0] as usize,expected.iter().map(Vec::len).sum::<usize>());
         }
         Ok(())
     }

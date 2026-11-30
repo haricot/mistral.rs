@@ -161,9 +161,9 @@ def self_test():
         else:raise AssertionError("invalid residual policy admitted")
     print(f"DKR_R126_S9C3A1C1_SELF_TEST=PASS negative_cases={len(bads)} records={len(rows)}")
 
-def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False, marlin_repack_closed=False, marlin_gemm_closed=False, dense_lora_closed=False):
-    prior=previous(root,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed,gptq_gemm_closed=gptq_gemm_closed,marlin_repack_closed=marlin_repack_closed,marlin_gemm_closed=marlin_gemm_closed,dense_lora_closed=dense_lora_closed)
-    expected_review=15 if dense_lora_closed else 17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else 51))
+def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gather_closed=False, embedding_pack_closed=False, mapped_memory_closed=False, gptq_reconstruct_closed=False, gptq_gemm_closed=False, marlin_repack_closed=False, marlin_gemm_closed=False, dense_lora_closed=False, routed_metadata_closed=False):
+    prior=previous(root,quant_macros_closed=quant_macros_closed,hqq_bnb_closed=hqq_bnb_closed,embedding_gather_closed=embedding_gather_closed,embedding_pack_closed=embedding_pack_closed,mapped_memory_closed=mapped_memory_closed,gptq_reconstruct_closed=gptq_reconstruct_closed,gptq_gemm_closed=gptq_gemm_closed,marlin_repack_closed=marlin_repack_closed,marlin_gemm_closed=marlin_gemm_closed,dense_lora_closed=dense_lora_closed,routed_metadata_closed=routed_metadata_closed)
+    expected_review=13 if routed_metadata_closed else 15 if dense_lora_closed else 17 if marlin_gemm_closed else 21 if marlin_repack_closed else 23 if gptq_gemm_closed else 25 if gptq_reconstruct_closed else 27 if mapped_memory_closed else 28 if embedding_pack_closed else 29 if embedding_gather_closed else (30 if hqq_bnb_closed else (49 if quant_macros_closed else 51))
     require(prior["group_a_remaining"]==prior["group_b_remaining"]==0 and prior["review_remaining"]==expected_review,
             "prior source closure drift")
     r=inventory(root)
@@ -224,6 +224,12 @@ def audit(root, quant_macros_closed=False, hqq_bnb_closed=False, embedding_gathe
         closed=[x for x in r["extern_inventory"] if x["path"]==path]
         require(len(closed)==2 and {x["name"] for x in closed}=={"launch_dynamic_lora_f16","launch_dynamic_lora_bf16"} and
                 all(x["classification"]=="module_cfg_excluded" for x in closed),"Dense LoRA successor fence")
+        rows += [dict(x,classification="review_legacy_candidate") for x in closed]
+    if routed_metadata_closed:
+        names={"routed_lora_metadata_workspace_size","launch_routed_lora_build_metadata"}
+        closed=[x for x in r["extern_inventory"] if x["path"]==Q+"lora/dynamic/moe_cuda_ffi.rs" and x["name"] in names]
+        require(len(closed)==2 and {x["name"] for x in closed}==names and
+                all(x["classification"]=="local_cfg_excluded" for x in closed),"Routed metadata successor fences")
         rows += [dict(x,classification="review_legacy_candidate") for x in closed]
     classified=classify(rows)
     macro_symbols=macro_inventory(root)

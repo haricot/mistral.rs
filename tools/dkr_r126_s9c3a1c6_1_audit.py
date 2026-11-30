@@ -198,16 +198,17 @@ def self_test():
         require(not valid_route(ids,rows),"invalid route admitted");negative+=1
     print(f"DKR_R126_S9C3A1C6_1_AUDIT_SELF_TEST=PASS negative_cases={negative} oracle_cases={oracle()}")
 
-def audit(root):
-    prior=previous(root,dense_lora_closed=True)
-    require(prior["review_remaining"]==15 and prior["custom_remaining"]==13,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==15,"inventory drift")
+def audit(root,routed_metadata_closed=False):
+    prior=previous(root,dense_lora_closed=True,routed_metadata_closed=routed_metadata_closed)
+    expected_review=13 if routed_metadata_closed else 15
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     path=LORA+"cuda_ffi.rs"
     closed=[x for x in r["extern_inventory"] if x["path"]==path]
     require(len(closed)==2 and {x["name"] for x in closed}==CLOSED and
             all(x["classification"]=="module_cfg_excluded" for x in closed) and path in r["module_exclusions"],"exact dense LoRA module fence")
     remain=[x for x in r["extern_inventory"] if x["classification"].startswith("review_")]
-    require(len([x for x in remain if x["path"]==LORA+"moe_cuda_ffi.rs"])==13,"routed MoE LoRA remains open")
+    require(len([x for x in remain if x["path"]==LORA+"moe_cuda_ffi.rs"])==(11 if routed_metadata_closed else 13),"routed MoE LoRA residual partition")
     source=(root/PKG/"dense_lora.cu").read_text();build=module(root/PKG/"build.py")
     legacy_math(source,(root/"mistralrs-quant/kernels/lora/dynamic_lora.cu").read_text())
     plans={}
@@ -256,7 +257,7 @@ def audit(root):
     require('Package { name: "dense-lora", source: "dense_lora.cu", fast_math: false }' in builder and
             'pkg.name == "dense-lora"' in builder,"Cudaforge registration")
     return dict(schema="dkr.r126.s9c3a1c6.1.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=2,review_remaining=15,custom_remaining=13,vendor_pending_link=2,
+        guarded_symbols=2,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=4,profiles_added_sm80=4,images_added=1,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+4,
         projected_master_physical_upper=prior["projected_master_physical_upper"]+1,active_limits=prior["active_limits"],

@@ -213,9 +213,9 @@ def self_test():
         else:raise AssertionError("SM61 admitted Marlin")
     print(f"DKR_R126_S9C3A1C5_3A_AUDIT_SELF_TEST=PASS negative_cases={failures} oracle_cases={oracle()}")
 
-def audit(root,marlin_gemm_closed=False, dense_lora_closed=False):
-    prior=previous(root,marlin_repack_closed=True,marlin_gemm_closed=marlin_gemm_closed,dense_lora_closed=dense_lora_closed)
-    expected_review=15 if dense_lora_closed else 17 if marlin_gemm_closed else 21
+def audit(root,marlin_gemm_closed=False, dense_lora_closed=False, routed_metadata_closed=False):
+    prior=previous(root,marlin_repack_closed=True,marlin_gemm_closed=marlin_gemm_closed,dense_lora_closed=dense_lora_closed,routed_metadata_closed=routed_metadata_closed)
+    expected_review=13 if routed_metadata_closed else 15 if dense_lora_closed else 17 if marlin_gemm_closed else 21
     require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
     r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==Q+"gptq/marlin_ffi.rs"]
