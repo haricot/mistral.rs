@@ -175,13 +175,15 @@ def self_test():
         except ValueError:negative+=1
         else:raise AssertionError("invalid workspace geometry admitted")
     print(f"DKR_R126_S9C3A1C6_2A_AUDIT_SELF_TEST=PASS negative_cases={negative} oracle_cases={oracle()}")
-def audit(root):
-    prior=previous(root,routed_metadata_closed=True)
-    require(prior["review_remaining"]==13 and prior["custom_remaining"]==11,"prior residual closure")
-    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==13,"inventory drift")
+def audit(root,routed_simt_closed=False):
+    prior=previous(root,routed_metadata_closed=True,routed_simt_closed=routed_simt_closed)
+    expected_review=4 if routed_simt_closed else 13
+    require(prior["review_remaining"]==expected_review and prior["custom_remaining"]==expected_review-2,"prior residual closure")
+    r=inventory(root);require(r["source_head"]==prior["source_head"] and r["review_candidates"]==expected_review,"inventory drift")
     records=[x for x in r["extern_inventory"] if x["path"]==LORA+"moe_cuda_ffi.rs"]
-    require(len(records)==13 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==CLOSED and
-            len([x for x in records if x["classification"].startswith("review_")])==11,"metadata/compute FFI partition")
+    expected_closed=CLOSED|{f"launch_routed_lora_{op}_{dt}" for op in ("direct","grouped_shrink","grouped_expand") for dt in ("f32","f16","bf16")} if routed_simt_closed else CLOSED
+    require(len(records)==13 and {x["name"] for x in records if x["classification"]=="local_cfg_excluded"}==expected_closed and
+            len([x for x in records if x["classification"].startswith("review_")])==(2 if routed_simt_closed else 11),"metadata/compute FFI partition")
     source=(root/PKG/"routed_metadata.cu").read_text();build=module(root/PKG/"build.py")
     plans={}
     for cc in (61,80):
@@ -207,7 +209,7 @@ def audit(root):
     require('Package { name: "routed-metadata", source: "routed_metadata.cu", fast_math: false }' in builder and
             'pkg.name == "routed-metadata"' in builder,"Cudaforge registration")
     return dict(schema="dkr.r126.s9c3a1c6.2a.source.v1",source_head=r["source_head"],status="SOURCE_TRANCHE_COMPLETE",
-        guarded_symbols=2,review_remaining=13,custom_remaining=11,vendor_pending_link=2,
+        guarded_symbols=2,review_remaining=expected_review,custom_remaining=expected_review-2,vendor_pending_link=2,
         profiles_added_sm61=6,profiles_added_sm80=6,images_added=1,plans=plans,
         projected_master_logical=prior["projected_master_logical"]+6,projected_master_physical_upper=prior["projected_master_physical_upper"]+1,
         active_limits=prior["active_limits"],explicit_unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[]),
