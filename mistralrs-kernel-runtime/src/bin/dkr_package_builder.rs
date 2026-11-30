@@ -731,6 +731,59 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(test)]
+mod consolidation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn verifies_before_publish_and_preserves_raw_tree() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let raw = temp.path().join("raw");
+        let ptx = b".version 8.0\n.target sm_61\n.address_size 64\n.visible .entry fixture(.param .u32 n) { ret; }\n";
+        // A synthetic header exercises the runtime header verifier only.
+        // Neither the PTX nor the CUBIN is executed.
+        let mut cubin = [0u8; 64];
+        cubin[..4].copy_from_slice(b"\x7fELF");
+        cubin[4] = 2;
+        cubin[5] = 1;
+        cubin[18..20].copy_from_slice(&190u16.to_le_bytes());
+        cubin[48..52].copy_from_slice(&61u32.to_le_bytes());
+        for i in 0..2 {
+            let folder = raw.join("fixture").join(format!("legacy-{i}"));
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("fixture.ptx"), ptx)?;
+            fs::write(folder.join("fixture.cubin"), cubin)?;
+            let row = json!({
+                "schema":"DKR-KERNEL-MODULE-V1", "abi":"dkr.typed.v1",
+                "operation":"fixture.op.v1", "implementation_id":format!("cuda.fixture.{i}.v1"),
+                "artifact":"fixture.ptx", "sha256":format!("{:x}", Sha256::digest(ptx)),
+                "cubin_artifact":"fixture.cubin", "cubin_sha256":format!("{:x}", Sha256::digest(cubin)),
+                "entry":"fixture", "target_cc":61, "min_cc":61, "max_cc":61,
+                "block":[32,1,1], "shared_mem_bytes":0,
+                "arguments":[{"kind":"scalar","name":"n","dtype":"u32"}]
+            });
+            fs::write(folder.join("manifest.json"), serde_json::to_vec_pretty(&row)?)?;
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no repo")?;
+        let before = verified_master_rows(&raw, 61)?;
+        let dest = temp.path().join("consolidated");
+        consolidate_master("python3", repo, &raw, &dest, 61)?;
+        let after = verified_master_rows(&dest, 61)?;
+        assert_eq!(before.0, 2);
+        assert_eq!(after.0, 1);
+        assert_eq!(before.1, after.1);
+        assert_eq!(before, verified_master_rows(&raw, 61)?);
+        assert!(consolidate_master("python3", repo, &raw, &dest, 61).is_err());
+        let corrupted = raw.join("fixture/legacy-0/fixture.cubin");
+        fs::write(corrupted, b"tampered")?;
+        let refused = temp.path().join("refused");
+        assert!(consolidate_master("python3", repo, &raw, &refused, 61).is_err());
+        assert!(!refused.exists());
+        Ok(())
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("DKR cudaforge package build failed: {error}");
