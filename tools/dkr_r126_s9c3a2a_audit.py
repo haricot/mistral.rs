@@ -46,6 +46,18 @@ def git(root, *args):
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
+def source_snapshot(root):
+    # Source-only gate: prior S9C.3A allows a locally changed root Cargo.lock.
+    # No other tracked change is exempt, and the lock is fingerprinted.
+    dirty=git(root,"status","--porcelain","--untracked-files=no","--",".",":(top,exclude,literal)Cargo.lock")
+    require(not dirty,"tracked source dirty (excluding root Cargo.lock):\n"+dirty)
+    require(not git(root,"ls-files","-u","--","Cargo.lock"),"unmerged Cargo.lock")
+    require(git(root,"ls-files","--","Cargo.lock")=="Cargo.lock" and
+            (root/"Cargo.lock").is_file(),"missing tracked Cargo.lock")
+    status=git(root,"status","--porcelain","--untracked-files=no","--","Cargo.lock")
+    return dict(cargo_lock_dirty=bool(status),cargo_lock_status=status,
+                cargo_lock_sha256=sha((root/"Cargo.lock").read_bytes()))
+
 def registry(source):
     section=source.split("const PACKAGES:",1)[1].split("];",1)[0]
     rows=re.findall(r'Package\s*\{\s*name:\s*"([^"]+)",\s*source:\s*"([^"]+)",\s*fast_math:\s*(true|false)\s*\}',section)
@@ -217,7 +229,8 @@ def consolidation(records,cc,lim):
 def audit(root):
     from dkr_r126_s9c3a1c6_2c_audit import audit as previous
     head=git(root,"rev-parse","HEAD")
-    require(not git(root,"status","--porcelain","--untracked-files=no"),"tracked worktree dirty")
+    snapshot=source_snapshot(root)
+    print(f"DKR_R126_S9C3A2A_WORKTREE=PASS cargo_lock_dirty={str(snapshot['cargo_lock_dirty']).lower()} cargo_lock_sha256={snapshot['cargo_lock_sha256']}",flush=True)
     prior=previous(root)
     require(prior["source_head"]==head and prior["custom_remaining"]==0 and prior["vendor_pending_link"]==2,"previous source gate")
     lim=limits(root)
@@ -256,9 +269,9 @@ def audit(root):
         result.update(families=families,inventory=records)
         reports[str(cc)]=result
         print(f"DKR_R126_S9C3A2A_TARGET cc={cc} logical={result['logical_profiles']} physical={result['physical_manifests']} proposed_physical={result['proposed_physical_manifests']} savings={result['physical_savings']}")
-    require(head==git(root,"rev-parse","HEAD") and not git(root,"status","--porcelain","--untracked-files=no"),"source changed during inventory")
+    require(head==git(root,"rev-parse","HEAD") and snapshot==source_snapshot(root),"source or Cargo.lock changed during inventory")
     return dict(schema=SCHEMA,source_head=head,status="REGISTERED_SOURCE_INVENTORY_COMPLETE",
-        limits=lim,registered_families=len(packages),unregistered_tracked_stampers=sorted(stampers-registered),
+        **snapshot,limits=lim,registered_families=len(packages),unregistered_tracked_stampers=sorted(stampers-registered),
         prior_projection=dict(logical=prior["projected_master_logical"],physical_upper=prior["projected_master_physical_upper"]),
         targets=reports,compilation=False,link_qualified=False,numeric_qualified=False,
         native_image_identity_verified=False,active_model_scope_fit_proven=False,full_closure=False)
@@ -282,7 +295,28 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid inventory accepted")
-    print("DKR_R126_S9C3A2A_SELF_TEST=PASS negative_cases=4")
+    # Real Git fixture, independent of the user's worktree.
+    with tempfile.TemporaryDirectory(prefix="dkr-worktree-test-") as tmp:
+        root=Path(tmp)
+        git(root,"init","-q")
+        (root/"Cargo.lock").write_text("baseline\n")
+        (root/"source.rs").write_text("baseline\n")
+        git(root,"add","Cargo.lock","source.rs")
+        git(root,"-c","user.name=DKR test","-c","user.email=dkr@example.invalid",
+            "-c","commit.gpgsign=false","-c","core.hooksPath=/dev/null","commit","-qm","fixture")
+        clean=source_snapshot(root)
+        require(not clean["cargo_lock_dirty"],"clean fixture")
+        (root/"Cargo.lock").write_text("local lock\n")
+        changed=source_snapshot(root)
+        require(changed["cargo_lock_dirty"] and changed["cargo_lock_sha256"]!=clean["cargo_lock_sha256"],"lock-only drift must be reported")
+        (root/"source.rs").write_text("local source\n")
+        try:
+            source_snapshot(root)
+        except ValueError as exc:
+            require("source.rs" in str(exc),"dirty source diagnostic")
+        else:
+            raise AssertionError("dirty tracked source accepted")
+    print("DKR_R126_S9C3A2A_SELF_TEST=PASS negative_cases=5 worktree_lock_only=true")
 
 def main():
     if len(sys.argv)>1 and sys.argv[1]=="--worker":
