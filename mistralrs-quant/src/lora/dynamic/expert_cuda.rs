@@ -130,6 +130,8 @@ fn needs_grouped_metadata(
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct ResourceKey {
     device: DeviceLocation,
+    #[cfg(feature = "dkr-static-closure-probe")]
+    stream_key: (usize,usize),
     num_tokens: usize,
     top_k: usize,
     num_experts: usize,
@@ -140,6 +142,8 @@ struct ResourceKey {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct WeightTableKey {
     device: DeviceLocation,
+    #[cfg(feature = "dkr-static-closure-probe")]
+    stream_key: (usize,usize),
     site_id: u32,
     adapter_ids: Vec<usize>,
 }
@@ -260,6 +264,22 @@ impl fmt::Debug for ExpertCudaCache {
     }
 }
 
+#[cfg(feature = "dkr-static-closure-probe")]
+fn stream_key(device:&CudaDevice)->(usize,usize){
+    let stream=device.cuda_stream();(stream.context().cu_ctx() as usize,stream.cu_stream() as usize)
+}
+
+#[cfg(feature = "dkr-static-closure-probe")]
+fn retain_adapter_tensors<'a>(adapters:impl IntoIterator<Item=&'a LoraExpertWeights>)->Vec<Tensor>{
+    let mut owned=Vec::new();
+    for adapter in adapters{
+        for projection in [LoraExpertProjection::Gate,LoraExpertProjection::Up,LoraExpertProjection::Down]{
+            if let Some(w)=adapter.projection(projection){owned.extend([w.a().clone(),w.b().clone(),w.scales().clone()]);}
+        }
+    }
+    owned
+}
+
 fn tensor_ptr(
     tensor: &Tensor,
     stream: &candle_core::cuda::cudarc::driver::CudaStream,
@@ -272,6 +292,18 @@ fn tensor_ptr(
         return Ok(None);
     };
     let offset = layout.start_offset();
+    #[cfg(feature = "dkr-static-closure-probe")]
+    {
+        use candle_core::cuda::cudarc::driver::DeviceSlice;
+        macro_rules! checked {($t:ty)=>{{
+            let s=storage.as_cuda_slice::<$t>()?;
+            if offset.checked_add(tensor.elem_count()).is_none_or(|end|end>s.len())||
+                s.stream().context().cu_ctx()!=stream.context().cu_ctx()||s.stream().cu_stream()!=stream.cu_stream(){
+                return Ok(None)
+            }
+        }}}
+        match tensor.dtype(){DType::F32=>checked!(f32),DType::F16=>checked!(f16),DType::BF16=>checked!(bf16),DType::U32=>checked!(u32),_=>return Ok(None)}
+    }
     let pointer = match tensor.dtype() {
         DType::F32 => slice_ptr_on_stream(storage.as_cuda_slice::<f32>()?, offset, stream).0,
         DType::F16 => slice_ptr_on_stream(storage.as_cuda_slice::<f16>()?, offset, stream).0,
@@ -345,6 +377,8 @@ fn persistent_single_adapter_table(
 ) -> Result<Option<(Arc<RoutedLoraCudaWeightTable>, bool)>> {
     let mut cache = adapter.cuda_table();
     if let Some(table) = cache.as_ref() {
+        #[cfg(feature = "dkr-static-closure-probe")]
+        if !table.matches_stream(device){return Ok(None)}
         return Ok(Some((table.clone(), false)));
     }
     let stream = device.cuda_stream();
@@ -363,7 +397,10 @@ fn persistent_single_adapter_table(
         };
         descriptors.push(descriptor);
     }
-    let table = Arc::new(RoutedLoraCudaWeightTable::new(device, &descriptors, 3, 1)?);
+    let table = RoutedLoraCudaWeightTable::new(device, &descriptors, 3, 1)?;
+    #[cfg(feature = "dkr-static-closure-probe")]
+    let table={let mut table=table;table.retain_weights(retain_adapter_tensors([adapter.as_ref()]));table};
+    let table=Arc::new(table);
     *cache = Some(table.clone());
     Ok(Some((table, true)))
 }
@@ -410,6 +447,8 @@ fn cached_weight_table(
         .collect::<Vec<_>>();
     let key = WeightTableKey {
         device: site.device().location(),
+        #[cfg(feature = "dkr-static-closure-probe")]
+        stream_key: stream_key(device),
         site_id: site.id()?,
         adapter_ids,
     };
@@ -438,12 +477,10 @@ fn cached_weight_table(
         return Ok(None);
     };
     let descriptors = gate.into_iter().chain(up).chain(down).collect::<Vec<_>>();
-    let table = Arc::new(RoutedLoraCudaWeightTable::new(
-        device,
-        &descriptors,
-        3,
-        adapters.slots.len(),
-    )?);
+    let table = RoutedLoraCudaWeightTable::new(device,&descriptors,3,adapters.slots.len())?;
+    #[cfg(feature = "dkr-static-closure-probe")]
+    let table={let mut table=table;table.retain_weights(retain_adapter_tensors(adapters.slots.iter().map(|(_,a)|a.as_ref())));table};
+    let table=Arc::new(table);
     let weights = Arc::new(CachedWeightTable {
         table,
         gate_up_rank,
@@ -646,6 +683,8 @@ fn with_prepared_resource<T>(
     .any(|shape| needs_grouped_metadata(layout, dtype, shape, cutile_compute_major));
     let key = ResourceKey {
         device: topk_ids.device().location(),
+        #[cfg(feature = "dkr-static-closure-probe")]
+        stream_key: stream_key(device),
         num_tokens,
         top_k,
         num_experts: site.spec().num_experts(),
@@ -807,6 +846,21 @@ fn launch_projection<T: RoutedLoraElement>(
     let output = output_storage.as_cuda_slice_mut::<T>()?;
 
     let stream = context.device.cuda_stream();
+    #[cfg(feature = "dkr-static-closure-probe")]
+    {
+        use candle_core::cuda::cudarc::driver::DeviceSlice;
+        if !context.table.matches_stream(context.device)||
+            input_slice.stream().context().cu_ctx()!=stream.context().cu_ctx()||input_slice.stream().cu_stream()!=stream.cu_stream()||
+            output.stream().context().cu_ctx()!=stream.context().cu_ctx()||output.stream().cu_stream()!=stream.cu_stream()||
+            input_layout.start_offset().checked_add(run.input.elem_count()).is_none_or(|end|end>input_slice.len())||
+            output_layout.start_offset().checked_add(output_layout.shape().elem_count()).is_none_or(|end|end>output.len()){
+            candle_core::bail!("routed LoRA input/output allocation span/context/stream mismatch")
+        }
+        if tensor_ptr(&context.configured.topk_ids,&stream)?.is_none()||
+            run.routed_weights.map(|w|tensor_ptr(w,&stream)).transpose()?.is_some_and(|p|p.is_none()){
+            candle_core::bail!("routed LoRA topk/scale span/context/stream mismatch")
+        }
+    }
     let (input_ptr, _input_guard) =
         slice_ptr_on_stream(input_slice, input_layout.start_offset(), &stream);
     let (output_ptr, output_guard) =
@@ -857,6 +911,19 @@ fn launch_projection<T: RoutedLoraElement>(
                 _ => candle_core::bail!("invalid routed LoRA descriptor slice"),
             };
             if let Some(weights) = adapter.projection(projection) {
+                #[cfg(feature = "dkr-static-closure-probe")]
+                {
+                    let experts=context.metadata_layout.num_experts();
+                    let rank=weights.rank();
+                    if weights.a().dims()!=[experts,rank,run.input_features]||
+                        weights.b().dims()!=[experts,run.output_features,rank]||
+                        weights.scales().dims()!=[experts]||
+                        weights.a().dtype()!=run.input.dtype()||weights.b().dtype()!=run.input.dtype()||
+                        tensor_ptr(weights.a(),&stream)?.is_none()||tensor_ptr(weights.b(),&stream)?.is_none()||
+                        tensor_ptr(weights.scales(),&stream)?.is_none(){
+                        candle_core::bail!("routed LoRA retained descriptor geometry/span mismatch")
+                    }
+                }
                 weight_storage.push((weights.a().storage_and_layout(), weights.a().dtype()));
                 weight_storage.push((weights.b().storage_and_layout(), weights.b().dtype()));
                 weight_storage.push((

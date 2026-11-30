@@ -337,7 +337,12 @@ __device__ __forceinline__ void grouped_shrink(const T *__restrict__ input,
 
   const uint32_t input_row_index =
       input_row_for_route(route, route_input_rows, input_mode, top_k);
-  if (input_row_index >= input_rows) return;
+  if (input_row_index >= input_rows) {
+    if (threadIdx.x % kWarpSize == 0) {
+      hidden[(static_cast<size_t>(slice) * num_routes + route) * max_rank + rank_row] = 0.0f;
+    }
+    return;
+  }
   const T *input_row =
       input + static_cast<size_t>(input_row_index) * input_features;
   const T *a = reinterpret_cast<const T *>(descriptor.a) +

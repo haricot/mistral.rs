@@ -425,6 +425,14 @@ mod cuda {
         max_rank_stride_by_slice: Vec<usize>,
         sm80_or_newer: bool,
         sm_count: usize,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        host_descriptors: Vec<RoutedLoraAdapterWeight>,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        retained_weights: Vec<candle_core::Tensor>,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        dummy_u32: CudaSlice<u32>,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        dummy_f32: CudaSlice<f32>,
     }
 
     impl RoutedLoraCudaWeightTable {
@@ -436,7 +444,7 @@ mod cuda {
         ) -> Result<Self> {
             if num_slices == 0
                 || num_adapter_slots == 0
-                || descriptors.len() != num_slices * num_adapter_slots
+                || num_slices.checked_mul(num_adapter_slots) != Some(descriptors.len())
             {
                 candle_core::bail!("routed LoRA descriptor table shape mismatch");
             }
@@ -468,6 +476,10 @@ mod cuda {
                         .unwrap_or(0)
                 })
                 .collect();
+            #[cfg(feature = "dkr-static-closure-probe")]
+            if descriptors.len().checked_mul(40).is_none_or(|n|n>mistralrs_kernel_runtime::universal::MAX_TENSOR_BYTES){
+                candle_core::bail!("routed LoRA descriptor table budget")
+            }
             let info = crate::cuda_device::cuda_device_info(device);
             let mut table = unsafe { device.alloc::<RoutedLoraAdapterWeight>(descriptors.len())? };
             device.memcpy_htod(descriptors, &mut table)?;
@@ -481,11 +493,23 @@ mod cuda {
                 max_rank_stride_by_slice,
                 sm80_or_newer: info.has_bf16_mma(),
                 sm_count: info.sms,
+                #[cfg(feature = "dkr-static-closure-probe")]
+                host_descriptors: descriptors.to_vec(),
+                #[cfg(feature = "dkr-static-closure-probe")]
+                retained_weights: Vec::new(),
+                #[cfg(feature = "dkr-static-closure-probe")]
+                dummy_u32: device.alloc_zeros::<u32>(1)?,
+                #[cfg(feature = "dkr-static-closure-probe")]
+                dummy_f32: device.alloc_zeros::<f32>(1)?,
             })
         }
 
         pub fn update(&mut self, descriptors: &[RoutedLoraAdapterWeight]) -> Result<()> {
-            if descriptors.len() != self.num_slices * self.num_adapter_slots {
+            #[cfg(feature = "dkr-static-closure-probe")]
+            if !self.retained_weights.is_empty(){
+                candle_core::bail!("owned routed LoRA descriptor table is immutable")
+            }
+            if self.num_slices.checked_mul(self.num_adapter_slots) != Some(descriptors.len()) {
                 candle_core::bail!("routed LoRA descriptor table shape mismatch");
             }
             for descriptor in descriptors {
@@ -493,6 +517,8 @@ mod cuda {
             }
             self.device
                 .memcpy_htod(descriptors, &mut self.descriptors)?;
+            #[cfg(feature = "dkr-static-closure-probe")]
+            { self.host_descriptors = descriptors.to_vec(); }
             self.max_rank = descriptors
                 .iter()
                 .map(|descriptor| descriptor.rank as usize)
@@ -519,6 +545,17 @@ mod cuda {
                 })
                 .collect();
             Ok(())
+        }
+
+        #[cfg(feature = "dkr-static-closure-probe")]
+        pub(crate) fn retain_weights(&mut self, weights:Vec<candle_core::Tensor>){
+            self.retained_weights=weights;
+        }
+
+        #[cfg(feature = "dkr-static-closure-probe")]
+        pub(crate) fn matches_stream(&self,device:&CudaDevice)->bool{
+            let a=self.device.cuda_stream();let b=device.cuda_stream();
+            a.context().cu_ctx()==b.context().cu_ctx()&&a.cu_stream()==b.cu_stream()
         }
 
         pub fn num_slices(&self) -> usize {
@@ -603,6 +640,8 @@ mod cuda {
         scan_workspace: CudaSlice<u8>,
         #[cfg(feature = "dkr-static-closure-probe")]
         tile_sums: CudaSlice<u32>,
+        #[cfg(feature = "dkr-static-closure-probe")]
+        ready: bool,
     }
 
     impl RoutedLoraCudaMetadata {
@@ -635,6 +674,8 @@ mod cuda {
                 scan_workspace: unsafe { device.alloc::<u8>(scan_workspace_bytes)? },
                 #[cfg(feature = "dkr-static-closure-probe")]
                 tile_sums: unsafe { device.alloc::<u32>(tiles)? },
+                #[cfg(feature = "dkr-static-closure-probe")]
+                ready: false,
             })
         }
 
@@ -817,6 +858,7 @@ mod cuda {
         pub unsafe fn build(&mut self,token_adapter_slots:u64,topk_expert_ids:u64)->Result<()>{
             use mistralrs_kernel_runtime::universal::Access::{Read,Write,ReadWrite};
             use candle_core::cuda::cudarc::driver::DeviceSlice;
+            self.ready=false;
             let l=self.layout;
             let tiles=typed_metadata_workspace(l)?;
             let stream=self.device.cuda_stream();
@@ -861,6 +903,7 @@ mod cuda {
             run!("scatter",r.div_ceil(256),&[("route_pair_ids",Read,r,rp),("pair_offsets",Read,p+1,po),
                 ("pair_cursors",ReadWrite,p,cu),("sorted_route_ids",ReadWrite,z,sr)],
                 &[("routes",r as u32),("padded",z as u32)]);
+            self.ready=true;
             Ok(())
         }
     }
@@ -942,6 +985,178 @@ mod cuda {
         pub weight_slice_offset: usize,
     }
 
+    #[cfg(feature = "dkr-static-closure-probe")]
+    mod typed_simt {
+        use super::*;
+        use candle_core::{Device,cuda::cudarc::driver::PushKernelArg};
+        use crate::dkr_cuda::{catalog,LaunchPlanCache};
+        use mistralrs_kernel_runtime::{universal::{Access,Argument,ElementType,LaunchRequest,Parameter,MAX_TENSOR_BYTES},
+            universal_cuda::PrevalidatedLaunchPlan};
+        use Access::{Read,Write,ReadWrite};
+        use std::cell::RefCell;
+        #[derive(Clone,PartialEq,Eq)]
+        struct Key{op:&'static str,dt:ElementType,grid:[u32;3],shared:u32,context:usize,stream:usize,lengths:Vec<usize>}
+        thread_local!{static PLANS:RefCell<LaunchPlanCache<Key,PrevalidatedLaunchPlan>>=RefCell::new(LaunchPlanCache::new());}
+        type View=(&'static str,ElementType,Access,usize,u64);
+        fn err(e:impl std::fmt::Display)->candle_core::Error{candle_core::Error::msg(e.to_string())}
+        fn mul(a:usize,b:usize)->Result<usize>{a.checked_mul(b).ok_or_else(||err("routed SIMT span overflow"))}
+        fn add(a:usize,b:usize)->Result<usize>{a.checked_add(b).ok_or_else(||err("routed SIMT span overflow"))}
+        fn dim(n:usize)->Result<u32>{
+            if n>i32::MAX as usize{candle_core::bail!("routed SIMT signed dimension overflow")}
+            Ok(n as u32)
+        }
+        fn dtype(d:DType)->Result<(ElementType,&'static str)>{
+            match d{DType::F32=>Ok((ElementType::F32,"f32")),DType::F16=>Ok((ElementType::F16,"f16")),
+                DType::BF16=>Ok((ElementType::Bf16,"bf16")),_=>candle_core::bail!("routed SIMT dtype")}
+        }
+        fn repr(name:&str)->Option<String>{
+            match name{"input"|"output"=>None,"weights"=>Some("routed_lora_adapter_descriptor_40b.v1".into()),
+                _=>Some(format!("routed_lora_{name}.v1"))}
+        }
+        fn span(p:u64,n:usize,dt:ElementType,alignment:usize)->Result<usize>{
+            let bytes=mul(n,dt.size_bytes())?;
+            if p==0||n==0||p%alignment as u64!=0||p.checked_add(bytes as u64).is_none()||bytes>MAX_TENSOR_BYTES{
+                candle_core::bail!("routed SIMT invalid pointer/span")
+            }
+            Ok(bytes)
+        }
+        // External raw pointers still follow the public unsafe contract.
+        // Plans contain no device pointer values.
+        unsafe fn run(device:&CudaDevice,op:&'static str,dt:ElementType,tag:&str,grid:[u32;3],shared:u32,
+            views:&[View],scalars:&[(&'static str,u32)])->Result<()>{
+            if grid[0]==0||grid[0]>i32::MAX as u32||grid[1]==0||grid[1]>65535||grid[2]==0||grid[2]>65535{
+                candle_core::bail!("routed SIMT grid bounds")
+            }
+            let mut total=0usize;
+            for &(name,ty,_,n,p) in views{
+                total=add(total,span(p,n,ty,if name=="weights"{8}else{ty.size_bytes()})?)?;
+            }
+            if total>MAX_TENSOR_BYTES{candle_core::bail!("routed SIMT aggregate tensor budget")}
+            let stream=device.cuda_stream();stream.context().bind_to_thread().map_err(err)?;
+            let dev=Device::Cuda(device.clone());
+            let key=Key{op,dt,grid,shared,context:stream.context().cu_ctx() as usize,stream:stream.cu_stream() as usize,
+                lengths:views.iter().map(|x|x.3).collect()};
+            PLANS.with(|cache|cache.borrow_mut().with_plan(key,&dev,||{
+                let mut params=Vec::new();let mut args=Vec::new();
+                for &(name,ty,access,n,_) in views{
+                    let representation=repr(name);
+                    params.push(Parameter::Tensor{name:name.into(),dtype:ty,rank:1,access,representation:representation.clone()});
+                    args.push(Argument::Tensor{dtype:ty,shape:vec![n],contiguous:true,start_offset:0,representation});
+                }
+                for &(name,_) in scalars{
+                    params.push(Parameter::Scalar{name:name.into(),dtype:ElementType::U32});
+                    args.push(Argument::Scalar{dtype:ElementType::U32});
+                }
+                let entry=format!("dkr_routed_simt_{op}_{tag}");
+                let ceiling=if op=="direct"{2048}else{0};
+                let mut request=LaunchRequest{operation:format!("quant.routed_simt.{op}.{tag}.v1"),cc:0,args,grid,max_dynamic_shared_mem_bytes:ceiling};
+                let p=catalog()?.prepare_for_device(&mut request,&dev).map_err(err)?;
+                if p.manifest.entry!=entry||p.manifest.implementation_id!=format!("cuda.{entry}.v1")||
+                    p.manifest.arguments!=params||p.manifest.block!=[256,1,1]||p.manifest.shared_mem_bytes!=ceiling{
+                    candle_core::bail!("routed SIMT exact ABI mismatch")
+                }
+                unsafe{p.prevalidate_launch_with_default_shared(&request,&dev,shared)}.map_err(err)
+            },|plan|{
+                unsafe{plan.with_prevalidated_launch(|func,cfg|{
+                    let mut b=stream.launch_builder(func);
+                    for (_,_,_,_,p) in views{b.arg(p);}
+                    for (_,v) in scalars{b.arg(v);}
+                    b.launch(cfg)?;Ok(())
+                })}.map_err(err)
+            }))
+        }
+        fn opt(name:&'static str,ty:ElementType,p:u64,n:usize,dummy:u64)->View{
+            (name,ty,Read,if p==0{1}else{n},if p==0{dummy}else{p})
+        }
+        fn presence(slots:u64,ir:u64,orr:u64,sc:u64)->u32{
+            u32::from(slots!=0)|u32::from(ir!=0)*2|u32::from(orr!=0)*4|u32::from(sc!=0)*8
+        }
+        fn spans(w:&RoutedLoraCudaWeightTable,l:RoutedLoraMetadataLayout,p:RoutedLoraProjectionLayout,
+            offset:usize,dt:ElementType,ir:u64)->Result<(usize,usize,usize,usize)>{
+            if p.num_slices()>1&&p.output_slice_stride()<p.output_features(){
+                candle_core::bail!("routed SIMT overlapping output slices")
+            }
+            let routes=l.num_routes();
+            let input_rows=if ir!=0||p.input_mode()==RoutedLoraInputMode::RoutedRows{routes}else{l.num_tokens()};
+            let input=mul(input_rows,p.input_features())?;
+            let output=add(mul(routes-1,p.output_row_stride())?,
+                add(mul(p.num_slices()-1,p.output_slice_stride())?,p.output_features())?)?;
+            let begin=mul(offset,w.num_adapter_slots)?;
+            let count=mul(p.num_slices(),w.num_adapter_slots)?;
+            let end=add(begin,count)?;
+            let desc=w.host_descriptors.get(begin..end).ok_or_else(||err("routed SIMT descriptor range"))?;
+            let mut indirect=0usize;
+            for d in desc{
+                d.validate()?;
+                if d.rank==0{continue}
+                let a=mul(mul(l.num_experts(),d.rank_stride as usize)?,p.input_features())?;
+                let b=mul(mul(l.num_experts(),p.output_features())?,d.rank_stride as usize)?;
+                indirect=add(indirect,span(d.a,a,dt,dt.size_bytes())?)?;
+                indirect=add(indirect,span(d.b,b,dt,dt.size_bytes())?)?;
+                if d.scales!=0{indirect=add(indirect,span(d.scales,l.num_experts(),ElementType::F32,4)?)?;}
+            }
+            // Conservative per-indirect-span and aggregate budget.
+            if indirect>MAX_TENSOR_BYTES{candle_core::bail!("routed SIMT indirect weights budget")}
+            Ok((input_rows,input,output,mul(count,40)?))
+        }
+        pub(super) unsafe fn direct(w:&RoutedLoraCudaWeightTable,a:RoutedLoraDirectLaunch,weight:u64,splits:usize)->Result<()>{
+            let (dt,tag)=dtype(a.dtype)?;let l=a.metadata;let p=a.projection;let r=l.num_routes();
+            let (input_rows,input,output,bytes)=spans(w,l,p,a.weight_slice_offset,dt,a.route_input_rows)?;
+            // Native ceil and split arithmetic uses signed int.
+            dim(add(p.output_features(),splits-1)?)?;
+            let stream=w.device.cuda_stream();let (du,_du)=w.dummy_u32.device_ptr(&stream);
+            let (df,_df)=w.dummy_f32.device_ptr(&stream);
+            let views=[("input",dt,Read,input,a.input),("output",dt,ReadWrite,output,a.output),
+                ("weights",ElementType::U8,Read,bytes,weight),
+                opt("token_adapter_slots",ElementType::U32,a.token_adapter_slots,l.num_tokens(),du),
+                ("topk_expert_ids",ElementType::U32,Read,r,a.topk_expert_ids),
+                opt("route_input_rows",ElementType::U32,a.route_input_rows,r,du),
+                opt("route_output_rows",ElementType::U32,a.route_output_rows,r,du),
+                opt("route_output_scales",ElementType::F32,a.route_output_scales,r,df)];
+            let scalars=[("num_routes",dim(r)?),("top_k",dim(l.top_k())?),("num_experts",dim(l.num_experts())?),
+                ("num_adapter_slots",dim(l.num_adapter_slots())?),("num_slices",dim(p.num_slices())?),
+                ("input_features",dim(p.input_features())?),("output_features",dim(p.output_features())?),
+                ("output_row_stride",dim(p.output_row_stride())?),("output_slice_stride",dim(p.output_slice_stride())?),
+                ("input_mode",p.input_mode() as u32),("output_splits",dim(splits)?),("input_rows",dim(input_rows)?),
+                ("presence",presence(a.token_adapter_slots,a.route_input_rows,a.route_output_rows,a.route_output_scales))];
+            unsafe{run(&w.device,"direct",dt,tag,[dim(r)?,dim(p.num_slices())?,dim(splits)?],dim(mul(p.max_rank(),4)?)?,&views,&scalars)}
+        }
+        pub(super) unsafe fn grouped(m:&RoutedLoraCudaMetadata,w:&RoutedLoraCudaWeightTable,a:RoutedLoraGroupedLaunch,
+            weight:u64,sorted:u64,blocks:u64)->Result<()>{
+            let (dt,tag)=dtype(a.dtype)?;let l=m.layout;let p=a.projection;let r=l.num_routes();
+            let (input_rows,input,output,bytes)=spans(w,l,p,a.weight_slice_offset,dt,a.route_input_rows)?;
+            let hidden=l.hidden_elements(p.num_slices(),p.max_rank())?;
+            let rank_tiles=p.max_rank().div_ceil(4);let y=mul(l.block_size()/2,rank_tiles)?;
+            let out_tiles=p.output_features().div_ceil(64);
+            dim(add(p.output_features(),63)?)?;
+            if l.block_size()!=16||y>65535||out_tiles>65535||p.num_slices()>65535{
+                candle_core::bail!("routed SIMT grouped geometry")
+            }
+            let stream=m.device.cuda_stream();let (du,_du)=w.dummy_u32.device_ptr(&stream);
+            let (df,_df)=w.dummy_f32.device_ptr(&stream);
+            let weight=("weights",ElementType::U8,Read,bytes,weight);
+            let sorted=("sorted_route_ids",ElementType::U32,Read,l.max_padded_routes(),sorted);
+            let blocks=("block_pair_ids",ElementType::U32,Read,l.max_blocks(),blocks);
+            let pres=presence(0,a.route_input_rows,a.route_output_rows,a.route_output_scales);
+            let shrink=[("input",dt,Read,input,a.input),weight,sorted,blocks,
+                opt("route_input_rows",ElementType::U32,a.route_input_rows,r,du),
+                ("hidden",ElementType::F32,Write,hidden,a.hidden)];
+            let ss=[("num_routes",dim(r)?),("max_blocks",dim(l.max_blocks())?),("block_size",dim(l.block_size())?),
+                ("top_k",dim(l.top_k())?),("num_experts",dim(l.num_experts())?),("num_adapter_slots",dim(l.num_adapter_slots())?),
+                ("num_slices",dim(p.num_slices())?),("input_features",dim(p.input_features())?),("max_rank",dim(p.max_rank())?),
+                ("input_mode",p.input_mode() as u32),("rank_tiles",dim(rank_tiles)?),("input_rows",dim(input_rows)?),("presence",pres)];
+            let expand=[("hidden",ElementType::F32,Read,hidden,a.hidden),("output",dt,ReadWrite,output,a.output),
+                weight,sorted,blocks,opt("route_output_rows",ElementType::U32,a.route_output_rows,r,du),
+                opt("route_output_scales",ElementType::F32,a.route_output_scales,r,df)];
+            let es=[("num_routes",dim(r)?),("max_blocks",dim(l.max_blocks())?),("block_size",dim(l.block_size())?),
+                ("num_experts",dim(l.num_experts())?),("num_adapter_slots",dim(l.num_adapter_slots())?),("num_slices",dim(p.num_slices())?),
+                ("output_features",dim(p.output_features())?),("output_row_stride",dim(p.output_row_stride())?),
+                ("output_slice_stride",dim(p.output_slice_stride())?),("max_rank",dim(p.max_rank())?),("presence",pres)];
+            unsafe{run(&m.device,"grouped_shrink",dt,tag,[dim(l.max_blocks())?,dim(y)?,dim(p.num_slices())?],0,&shrink,&ss)?;}
+            unsafe{run(&m.device,"grouped_expand",dt,tag,[dim(l.max_blocks())?,dim(out_tiles)?,dim(p.num_slices())?],0,&expand,&es)}
+        }
+    }
+
     fn check_launch(
         metadata: RoutedLoraMetadataLayout,
         projection: RoutedLoraProjectionLayout,
@@ -986,7 +1201,7 @@ mod cuda {
     /// by the layouts, and remain alive until work on the current stream completes. Input and output
     /// regions must not overlap. Explicit output rows must be injective, and every output row and
     /// slice region must be disjoint. The pointed-to adapter weights must outlive the descriptor
-    /// table and every launch that consumes it.
+    /// table and every launch that consumes it. In strict mode explicit row maps have\n    /// num_routes entries and every row index is below num_routes; the full mapped\n    /// input/output span must exist. Out-of-range map entries are not supported.
     pub unsafe fn launch_routed_lora_direct(
         weights: &RoutedLoraCudaWeightTable,
         launch: RoutedLoraDirectLaunch,
@@ -1015,7 +1230,11 @@ mod cuda {
             .checked_mul(weights.num_adapter_slots)
             .and_then(|offset| offset.checked_mul(std::mem::size_of::<RoutedLoraAdapterWeight>()))
             .ok_or_else(|| candle_core::Error::msg("routed LoRA descriptor offset overflow"))?;
-        let weight_ptr = weight_ptr + descriptor_offset as u64;
+        let weight_ptr = weight_ptr.checked_add(descriptor_offset as u64).ok_or_else(||candle_core::Error::msg("routed LoRA descriptor pointer overflow"))?;
+        #[cfg(feature = "dkr-static-closure-probe")]
+        return unsafe{typed_simt::direct(weights,launch,weight_ptr,output_splits)};
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
+        {
         let args = (
             launch.input,
             launch.output,
@@ -1112,6 +1331,7 @@ mod cuda {
             dtype => candle_core::bail!("routed LoRA CUDA does not support {dtype:?}"),
         };
         check_status(status, "direct launch")
+        }
     }
 
     /// Launches one grouped shrink and one grouped expand across every active adapter/expert pair.
@@ -1130,6 +1350,10 @@ mod cuda {
             weights,
             launch.weight_slice_offset,
         )?;
+        #[cfg(feature = "dkr-static-closure-probe")]
+        if !metadata.ready||!weights.matches_stream(&metadata.device){
+            candle_core::bail!("routed LoRA metadata not built or stream mismatch")
+        }
         let stream = metadata.device.cuda_stream();
         let (weight_ptr, _weight_guard) = weights.descriptors.device_ptr(&stream);
         let descriptor_offset = launch
@@ -1137,7 +1361,7 @@ mod cuda {
             .checked_mul(weights.num_adapter_slots)
             .and_then(|offset| offset.checked_mul(std::mem::size_of::<RoutedLoraAdapterWeight>()))
             .ok_or_else(|| candle_core::Error::msg("routed LoRA descriptor offset overflow"))?;
-        let weight_ptr = weight_ptr + descriptor_offset as u64;
+        let weight_ptr = weight_ptr.checked_add(descriptor_offset as u64).ok_or_else(||candle_core::Error::msg("routed LoRA descriptor pointer overflow"))?;
         let (sorted_route_ids, _sorted_route_ids_guard) =
             metadata.sorted_route_ids.device_ptr(&stream);
         let (block_pair_ids, _block_pair_ids_guard) = metadata.block_pair_ids.device_ptr(&stream);
@@ -1196,6 +1420,10 @@ mod cuda {
             };
             return check_status(status, "grouped WMMA");
         }
+        #[cfg(feature = "dkr-static-closure-probe")]
+        return unsafe{typed_simt::grouped(metadata,weights,launch,weight_ptr,sorted_route_ids,block_pair_ids)};
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
+        {
         let shrink_status = match launch.dtype {
             DType::F32 => moe_cuda_ffi::launch_routed_lora_grouped_shrink_f32(
                 launch.input as *const f32,
@@ -1322,6 +1550,7 @@ mod cuda {
             dtype => candle_core::bail!("routed LoRA CUDA does not support {dtype:?}"),
         };
         check_status(expand_status, "grouped expand")
+        }
     }
 
     pub use self::RoutedLoraCudaMetadata as Metadata;

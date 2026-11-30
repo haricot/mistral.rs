@@ -31,6 +31,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_direct_f32(
         input: *const f32,
         output: *mut f32,
@@ -55,6 +56,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_direct_f16(
         input: *const f16,
         output: *mut f16,
@@ -79,6 +81,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_direct_bf16(
         input: *const bf16,
         output: *mut bf16,
@@ -103,6 +106,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_shrink_f32(
         input: *const f32,
         weights: *const RoutedLoraAdapterWeight,
@@ -123,6 +127,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_shrink_f16(
         input: *const f16,
         weights: *const RoutedLoraAdapterWeight,
@@ -143,6 +148,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_shrink_bf16(
         input: *const bf16,
         weights: *const RoutedLoraAdapterWeight,
@@ -163,6 +169,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_expand_f32(
         hidden: *const f32,
         output: *mut f32,
@@ -184,6 +191,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_expand_f16(
         hidden: *const f32,
         output: *mut f16,
@@ -205,6 +213,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_expand_bf16(
         hidden: *const f32,
         output: *mut bf16,
