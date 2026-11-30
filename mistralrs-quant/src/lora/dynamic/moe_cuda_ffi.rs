@@ -1,6 +1,9 @@
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle_core::cuda::cudarc::driver::sys::CUstream;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use half::{bf16, f16};
 
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::moe_cuda::RoutedLoraAdapterWeight;
 
 extern "C" {
@@ -235,6 +238,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_wmma_f16(
         input: *const f16,
         output: *mut f16,
@@ -259,6 +263,7 @@ extern "C" {
         stream: CUstream,
     ) -> i32;
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn launch_routed_lora_grouped_wmma_bf16(
         input: *const bf16,
         output: *mut bf16,

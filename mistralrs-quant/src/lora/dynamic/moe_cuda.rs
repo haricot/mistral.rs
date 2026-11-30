@@ -413,6 +413,7 @@ mod cuda {
         CudaDevice,
     };
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     use super::super::moe_cuda_ffi;
 
     pub struct RoutedLoraCudaWeightTable {
@@ -423,6 +424,7 @@ mod cuda {
         max_rank: usize,
         max_rank_by_slice: Vec<usize>,
         max_rank_stride_by_slice: Vec<usize>,
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         sm80_or_newer: bool,
         sm_count: usize,
         #[cfg(feature = "dkr-static-closure-probe")]
@@ -491,6 +493,7 @@ mod cuda {
                 max_rank,
                 max_rank_by_slice,
                 max_rank_stride_by_slice,
+                #[cfg(not(feature = "dkr-static-closure-probe"))]
                 sm80_or_newer: info.has_bf16_mma(),
                 sm_count: info.sms,
                 #[cfg(feature = "dkr-static-closure-probe")]
@@ -601,6 +604,7 @@ mod cuda {
                 .max()
         }
 
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         pub fn supports_wmma(&self, projection: RoutedLoraProjectionLayout) -> bool {
             self.sm80_or_newer && projection.max_rank() <= ROUTED_LORA_WMMA_RANK_CAP
         }
@@ -1047,9 +1051,13 @@ mod cuda {
                     params.push(Parameter::Scalar{name:name.into(),dtype:ElementType::U32});
                     args.push(Argument::Scalar{dtype:ElementType::U32});
                 }
-                let entry=format!("dkr_routed_simt_{op}_{tag}");
-                let ceiling=if op=="direct"{2048}else{0};
-                let mut request=LaunchRequest{operation:format!("quant.routed_simt.{op}.{tag}.v1"),cc:0,args,grid,max_dynamic_shared_mem_bytes:ceiling};
+                let (family,entry_op,ceiling)=match op{
+                    "grouped_wmma"=>("routed_wmma","grouped",16384),
+                    "direct"=>("routed_simt",op,2048),
+                    _=>("routed_simt",op,0),
+                };
+                let entry=format!("dkr_{family}_{entry_op}_{tag}");
+                let mut request=LaunchRequest{operation:format!("quant.{family}.{entry_op}.{tag}.v1"),cc:0,args,grid,max_dynamic_shared_mem_bytes:ceiling};
                 let p=catalog()?.prepare_for_device(&mut request,&dev).map_err(err)?;
                 if p.manifest.entry!=entry||p.manifest.implementation_id!=format!("cuda.{entry}.v1")||
                     p.manifest.arguments!=params||p.manifest.block!=[256,1,1]||p.manifest.shared_mem_bytes!=ceiling{
@@ -1121,6 +1129,50 @@ mod cuda {
                 ("presence",presence(a.token_adapter_slots,a.route_input_rows,a.route_output_rows,a.route_output_scales))];
             unsafe{run(&w.device,"direct",dt,tag,[dim(r)?,dim(p.num_slices())?,dim(splits)?],dim(mul(p.max_rank(),4)?)?,&views,&scalars)}
         }
+        // Missing optional profile is normal; catalog/driver errors are not fallback.
+        pub(super) fn wmma_available(w:&RoutedLoraCudaWeightTable,l:RoutedLoraMetadataLayout,p:RoutedLoraProjectionLayout,d:DType)->Result<bool>{
+            if p.max_rank()>ROUTED_LORA_WMMA_RANK_CAP||l.block_size()!=16||p.num_slices()>65535||
+                !matches!(d,DType::F16|DType::BF16){return Ok(false)}
+            let (_,tag)=dtype(d)?;
+            let dev=Device::Cuda(w.device.clone());
+            if !catalog()?.supports_operation_on_device(&format!("quant.routed_wmma.grouped.{tag}.v1"),&dev).map_err(err)?{
+                return Ok(false)
+            }
+            // Avoid overflow in signed native tile loops (both initial base and increment).
+            let splits=w.wmma_output_splits(l,p);
+            if splits==0||splits>65535||p.input_features()>i32::MAX as usize-15||
+                add(p.output_features(),mul(splits,128)?)? > i32::MAX as usize{
+                return Ok(false)
+            }
+            let stream=w.device.cuda_stream();
+            stream.context().bind_to_thread().map_err(err)?;
+            use candle_core::cuda::cudarc::driver::sys::CUdevice_attribute;
+            let limit=stream.context().attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).map_err(err)?;
+            Ok(limit>=16384)
+        }
+        pub(super) unsafe fn wmma(m:&RoutedLoraCudaMetadata,w:&RoutedLoraCudaWeightTable,a:RoutedLoraGroupedLaunch,
+            weight:u64,sorted:u64,blocks:u64)->Result<()>{
+            let (dt,tag)=dtype(a.dtype)?;let l=m.layout;let p=a.projection;let r=l.num_routes();
+            let (input_rows,input,output,bytes)=spans(w,l,p,a.weight_slice_offset,dt,a.route_input_rows)?;
+            let splits=w.wmma_output_splits(l,p);
+            let stream=m.device.cuda_stream();let (du,_du)=w.dummy_u32.device_ptr(&stream);
+            let (df,_df)=w.dummy_f32.device_ptr(&stream);
+            let views=[("input",dt,Read,input,a.input),("output",dt,ReadWrite,output,a.output),
+                ("weights",ElementType::U8,Read,bytes,weight),
+                ("sorted_route_ids",ElementType::U32,Read,l.max_padded_routes(),sorted),
+                ("block_pair_ids",ElementType::U32,Read,l.max_blocks(),blocks),
+                opt("route_input_rows",ElementType::U32,a.route_input_rows,r,du),
+                opt("route_output_rows",ElementType::U32,a.route_output_rows,r,du),
+                opt("route_output_scales",ElementType::F32,a.route_output_scales,r,df)];
+            let scalars=[("num_routes",dim(r)?),("max_blocks",dim(l.max_blocks())?),("top_k",dim(l.top_k())?),
+                ("num_experts",dim(l.num_experts())?),("num_adapter_slots",dim(l.num_adapter_slots())?),("num_slices",dim(p.num_slices())?),
+                ("input_features",dim(p.input_features())?),("output_features",dim(p.output_features())?),
+                ("output_row_stride",dim(p.output_row_stride())?),("output_slice_stride",dim(p.output_slice_stride())?),
+                ("input_mode",p.input_mode() as u32),("output_splits",dim(splits)?),("input_rows",dim(input_rows)?),
+                ("presence",presence(0,a.route_input_rows,a.route_output_rows,a.route_output_scales))];
+            unsafe{run(&m.device,"grouped_wmma",dt,tag,[dim(l.max_blocks())?,dim(p.num_slices())?,dim(splits)?],16384,&views,&scalars)}
+        }
+
         pub(super) unsafe fn grouped(m:&RoutedLoraCudaMetadata,w:&RoutedLoraCudaWeightTable,a:RoutedLoraGroupedLaunch,
             weight:u64,sorted:u64,blocks:u64)->Result<()>{
             let (dt,tag)=dtype(a.dtype)?;let l=m.layout;let p=a.projection;let r=l.num_routes();
@@ -1178,6 +1230,7 @@ mod cuda {
         Ok(())
     }
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     fn check_status(status: i32, operation: &str) -> Result<()> {
         if status == 0 {
             Ok(())
@@ -1186,10 +1239,12 @@ mod cuda {
         }
     }
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     fn optional_u32(pointer: u64) -> *const u32 {
         pointer as *const u32
     }
 
+    #[cfg(not(feature = "dkr-static-closure-probe"))]
     fn optional_f32(pointer: u64) -> *const f32 {
         pointer as *const f32
     }
@@ -1365,6 +1420,11 @@ mod cuda {
         let (sorted_route_ids, _sorted_route_ids_guard) =
             metadata.sorted_route_ids.device_ptr(&stream);
         let (block_pair_ids, _block_pair_ids_guard) = metadata.block_pair_ids.device_ptr(&stream);
+        #[cfg(feature = "dkr-static-closure-probe")]
+        if typed_simt::wmma_available(weights,metadata.layout,launch.projection,launch.dtype)?{
+            return unsafe{typed_simt::wmma(metadata,weights,launch,weight_ptr,sorted_route_ids,block_pair_ids)};
+        }
+        #[cfg(not(feature = "dkr-static-closure-probe"))]
         if weights.supports_wmma(launch.projection)
             && matches!(launch.dtype, DType::F16 | DType::BF16)
         {

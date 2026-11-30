@@ -349,7 +349,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("DKR_GGUF_MMQ_SKIPPED target_cc={cc} reason=sm61_source_only");
             continue;
         }
-        if (pkg.name == "marlin" || pkg.name == "routed-wmma") && cc < 80 {
+        if pkg.name == "routed-wmma" && cc < 80 {
+            if family.is_some() { return Err("Routed WMMA typed package requires SM80+".into()); }
+            println!("DKR_ROUTED_WMMA_SKIPPED target_cc={cc} reason=sm80_required");
+            continue;
+        }
+        if pkg.name == "marlin" && cc < 80 {
             if family.is_some() { return Err("Marlin typed package requires SM80+".into()); }
             println!("DKR_MARLIN_SKIPPED target_cc={cc} reason=sm80_required");
             continue;
