@@ -193,7 +193,13 @@ def self_test():
         try: reconcile(bad,cc)
         except ValueError: pass
         else: raise AssertionError("wrong geometry accepted")
-    require(len(flash_contract(61)[0])==1112,"SM61 reviewed baseline drift")
+    # S9B4D5 safe2 supersedes the older S9B4D3 139/77 baseline.
+    for cc,eligible,quarantined in ((61,215,1),(80,209,7)):
+        d,m,q=flash_contract(cc)
+        require(len(d)==eligible*8 and len(m)==12 and len(q)==quarantined,
+                f"SM{cc} safe2 baseline drift: decode={len(d)} merge={len(m)} quarantined={len(q)}")
+    require(flash_contract(61)[2]==[dict(dtype="f32",cache="plain",head=512,group=16)],
+            "SM61 safe2 quarantine identity drift")
     print("DKR_R126_S9C3A2D3B3_SELF_TEST=PASS targets=2 reviewed_families=16 negative_cases=8")
 
 def main():
