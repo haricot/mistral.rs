@@ -1,0 +1,3 @@
+# S9C.3A.1C.6.2C — Typed Routed WMMA LoRA
+
+Two profiles (F16/BF16) and one image for cc>=80, no image or profile for SM61. Preserve the legacy 16x16x16 WMMA shrink and expand, FP32 accumulator, intermediate conversion to activation dtype, per-expert and per-route scaling. Same descriptor and metadata contracts as SIMT, optional presence mask and row bounds. Dynamic shared memory 16384 bytes (max of 12800 shrink and 16384 expand), explicit 32-byte alignment for WMMA loads/stores. No CUB or native host launcher. Cudaforge architecture gate only in producer. The WMMA hidden rounding differs from SIMT, as in legacy. Native numerical/performance qualification remains pending.
