@@ -272,6 +272,18 @@ def self_test():
         else:
             raise AssertionError("bad CUBIN digest accepted")
         p.write_bytes(original)
+        # Same PTX but a distinct, internally consistent CUBIN is not merged.
+        m0=p.parent/"manifest.json"
+        old0=m0.read_bytes()
+        modified=json.loads(old0)
+        distinct=b"distinct synthetic CUBIN"
+        p.write_bytes(distinct)
+        modified["cubin_sha256"]=sha(distinct)
+        m0.write_text(json.dumps(modified))
+        require(consolidate(raw,tmp/"separate-cubin",61,lim)["physical_after"]==4,
+                "different CUBIN images must remain isolated")
+        p.write_bytes(original)
+        m0.write_bytes(old0)
         (raw/"dkr-active-scope.json").write_text("{}")
         try:
             consolidate(raw,tmp/"scope",61,lim)
@@ -318,8 +330,9 @@ def main():
         print("DKR_R126_S9C3A2B_SOURCE=CONSOLIDATION_COMPLETE synthetic_artifacts=true compilation=false native_verified=false active_model_scope_fit_proven=false full_closure=false")
     else:
         require(a.output is not None and a.cc is not None,"--output and --cc required")
+        require(50<=a.cc<=120,"invalid target CC")
         result=consolidate(a.input,a.output,a.cc,limits(a.source_root.resolve()))
-        print("DKR_R126_PHYSICAL_LAYOUT=STAGED "+json.dumps(result,sort_keys=True))
+        print("DKR_R126_PHYSICAL_LAYOUT=STAGED native_verified=false "+json.dumps(result,sort_keys=True))
     if a.json_out:
         a.json_out.parent.mkdir(parents=True,exist_ok=True)
         with a.json_out.open("x") as f:
