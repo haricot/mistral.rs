@@ -74,7 +74,6 @@ def compare_tree(root,cc,lim,expected,owner,paired):
     require(set(rows)==set(expected),"materialized identity set differs from source plans")
     counts=Counter()
     per_family=Counter()
-    family_keys=defaultdict(set)
     sizes=[]
     depths=[]
     max_shard=0
@@ -90,7 +89,6 @@ def compare_tree(root,cc,lim,expected,owner,paired):
             require(semantic_source(row)==semantic_source(expected[key]),"source ABI row drift: "+str(key))
             require(bool(row.get("cubin_artifact"))==paired,"image pairing drift")
             counts[name]+=1
-            family_keys[name].add(key)
     require(max(sizes)<=lim["manifest_bytes"] and max(depths)<=lim["depth"] and max_shard<=lim["per_shard"],
             "physical manifest bounds")
     return dict(rows=rows,physical=len(records),per_family=per_family,counts=counts,
@@ -165,6 +163,9 @@ def reconcile_target(root,cc,prior,scoped,registered,excluded,lim):
                 require(bound["catalog_revision"]==scoped["master_revision"],"scope audit used different master")
             modes[mode]={k:v for k,v in after.items() if k not in ("rows","per_family","counts")}
             modes[mode].update(physical_before=before["physical"],savings=383,idempotent=True)
+    require(all(c["catalog_revision"]==scoped["master_revision"] and c["device_cc"]==cc
+                and c["master_profiles"]==len(expected) and c["master_manifests"]==want["consolidated"]
+                for c in scoped["cases"]),"scope master binding drift")
     by_family,stats=coverage(scoped["cases"],expected,owner,lim)
     require(len(stats)==3 and scoped["covered_profiles"]==len(expected)
             and max(s["logical"] for s in stats)==want["max_active"]
@@ -190,6 +191,7 @@ def reconcile_target(root,cc,prior,scoped,registered,excluded,lim):
         master_physical_headroom=lim["physical"]-want["consolidated"],
         max_arguments=max_args,operation_count=len({k[0] for k in expected}),
         source_compile_inputs=sum(len(v) for v in images.values()),
+        source_profile_rows_sha256=inventory.sha(canonical([semantic_source(expected[k]) for k in sorted(expected)])),
         fixture_covered=len(expected),max_active_logical=max(s["logical"] for s in stats),
         max_active_physical=max(s["physical"] for s in stats),fixture_negative_cases=want["negative"],
         scopes=stats,materialized_modes=modes,families=ledger,
