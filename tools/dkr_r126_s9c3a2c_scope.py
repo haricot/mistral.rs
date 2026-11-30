@@ -253,9 +253,45 @@ def source_audit(root,resolver=None):
                 compilation=False,synthetic_artifacts=True,native_resolver_executed=resolver is not None,
                 real_model_coverage_proven=False,link_qualified=False,full_closure=False)
 
+def self_test():
+    lim=limits(ROOT)
+    def row(op,impl):
+        return dict(schema=scope.MODULE,abi="dkr.typed.v1",operation=op,implementation_id=impl,
+            target_cc=61,min_cc=61,max_cc=61,artifact="a.ptx",entry="fixture",block=[32,1,1],
+            shared_mem_bytes=0,arguments=[dict(kind="scalar",name="n",dtype="u32")])
+    target=dict(inventory=[dict(family="demo",image="one",rows=[row(op,impl)],
+                           mode="synthetic_legacy_stamper")
+                           for op,impl in (("fixture.a","a1"),("fixture.a","a2"),("fixture.b","b1"),("fixture.c","c1"))])
+    with tempfile.TemporaryDirectory(prefix="dkr-scope-self-test-") as tmp:
+        tmp=Path(tmp)
+        raw=tmp/"raw"
+        physical.synthetic_tree(target,raw,61,lim,True)
+        physical.consolidate(raw,tmp/"master",61,lim)
+        base,records,manifests,inventory=master(tmp/"master",61,lim)
+        d=descriptor_for(inventory,[req("fixture.a",["a1"])],"fixture")
+        deps=[dict(profile=ident(("fixture.a","a1",61)),requires=[req("fixture.b")]),
+              dict(profile=ident(("fixture.b","b1",61)),requires=[req("fixture.a",["a1"])])]
+        spec=oracle(d,deps,inventory)
+        require({scope.identity(p) for p in spec["profiles"]}==
+                {("fixture.a","a1",61),("fixture.b","b1",61)},"dependency closure/filter mismatch")
+        result=materialize(base,records,manifests,inventory,d,deps,spec,tmp/"active",lim)
+        require(result["active_profiles"]==2 and result["active_manifests"]==1,"partial shard fixture")
+        failures=0
+        for bad in (dict(d,coverage="partial"),dict(d,catalog_revision="0"*64),
+                    dict(d,request_requirements=[req("fixture.a",["missing"])])):
+            try:
+                oracle(bad,deps,inventory)
+            except ValueError:
+                failures+=1
+            else:
+                raise AssertionError("invalid scope accepted")
+        require(failures==3,"negative fixture count")
+    print("DKR_R126_S9C3A2C_SELF_TEST=PASS negative_cases=3 dependency_cycle=true partial_shard=true")
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     modes=p.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--self-test",action="store_true")
     modes.add_argument("--source-audit",action="store_true")
     modes.add_argument("--master-root",type=Path)
     p.add_argument("--source-root",type=Path,default=ROOT)
@@ -267,6 +303,9 @@ def main():
     p.add_argument("--materialize",type=Path)
     p.add_argument("--json-out",type=Path)
     a=p.parse_args()
+    if a.self_test:
+        self_test()
+        return
     if a.source_audit:
         result=source_audit(a.source_root.resolve(),a.resolver)
         print(f"DKR_R126_S9C3A2C_SOURCE=COMPLETE synthetic_artifacts=true compilation=false native_resolver_executed={str(a.resolver is not None).lower()} real_model_coverage_proven=false full_closure=false")
