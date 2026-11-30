@@ -273,6 +273,10 @@ def audit(root):
     return dict(schema=SCHEMA,source_head=head,status="REGISTERED_SOURCE_INVENTORY_COMPLETE",
         **snapshot,limits=lim,registered_families=len(packages),unregistered_tracked_stampers=sorted(stampers-registered),
         prior_projection=dict(logical=prior["projected_master_logical"],physical_upper=prior["projected_master_physical_upper"]),
+        residual_source=dict(custom_remaining=prior["custom_remaining"],vendor_pending_link=prior["vendor_pending_link"],
+            review_remaining=prior["review_remaining"],symbols=["cudaProfilerStart","cudaProfilerStop"],
+            unsupported_previous=prior["explicit_unsupported_previous"],prior_new_gaps=prior.get("prior_new_gaps",[])),
+
         targets=reports,compilation=False,link_qualified=False,numeric_qualified=False,
         native_image_identity_verified=False,active_model_scope_fit_proven=False,full_closure=False)
 
