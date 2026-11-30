@@ -176,6 +176,7 @@ def scan_file(path,source,operations,template_cache):
             if j>=2 and ts[j-1]=="::" and IDENT.fullmatch(ts[j]) and IDENT.fullmatch(ts[j-2]):
                 imports[ts[j]].add(ts[j-2])
             j+=1
+    namespaces={op.split(".",1)[0] for op in operations}
     sites=[]
     for i,t in enumerate(ts):
         found=[]
@@ -191,8 +192,13 @@ def scan_file(path,source,operations,template_cache):
                 found=template_cache[v]
                 if found:
                     category="operation_template_candidate"
+            if category is None and v.split(".",1)[0] in namespaces and re.search(r"\.v[0-9]+$",v):
+                if DOTTED.fullmatch(v) or operation_template(v):
+                    category="unmatched_operation_like_string"
         if t in TYPES:
             category="catalogue_type_reference"
+        elif t=="resolve" and ts[i+1:i+2]==["("] and i and ts[i-1] in (".","::") and ("KernelCatalog" in ts or "LaunchRequest" in ts):
+            category="catalogue_api_candidate"
         elif IDENT.fullmatch(t) and (t in SINKS or "dkr" in t.lower()):
             # Include calls/associated paths, not arbitrary fields or prose.
             following=ts[i+1:i+3]
@@ -310,7 +316,9 @@ def analyse(sources,operations):
                        dependency_proven=False) for k,v in sorted(function_ops.items()) if len(v)>1]
     dynamic=[s for s in sites if s["kind"]=="catalogue_api_candidate" and not
              function_ops.get((s["path"],s["function"],s["function_line"]))]
-    return dict(sites=sites,edges=edges,unresolved_calls=unresolved,explicit_path_module_aliases={p:sorted(v) for p,v in sorted(path_aliases.items()) if v},
+    return dict(sites=sites,edges=edges,unresolved_calls=unresolved,
+                unmatched_operation_like_strings=[s for s in sites if s["kind"]=="unmatched_operation_like_string"],
+                explicit_path_module_aliases={p:sorted(v) for p,v in sorted(path_aliases.items()) if v},
                 dynamic_dispatch_candidates=dynamic,operation_cooccurrence=cooccurrence,
                 hits=hits,files_with_evidence=len(parsed))
 
@@ -374,6 +382,7 @@ def self_test():
 /* nested /* "quant.missing.v1" */ comment */
 fn prepare(){ let operation=format!("quant.foo.{tag}.v1"); kernel_cache().prepare_for_device(&request,device); }
 fn other(){ let operation="quant.bar.v1"; prepare(); }
+#[cfg(test)] fn fixture(){ let operation="quant.not_in_master.v1"; }
 ''',"mistralrs-core/src/bar.rs":'''
 #[path = "foo.rs"] mod stages;
 fn run(){ foo::prepare(); stages::prepare::<u32>(); }
@@ -388,6 +397,8 @@ fn dynamic(){ let request=LaunchRequest{operation:compute()}; cache.prepare_for_
     require(any(e["kind"]=="same_file_name_candidate" for e in r["edges"]),"same-file caller missing")
     require(any(s["function"]=="dynamic" for s in r["dynamic_dispatch_candidates"]),"dynamic sink omitted")
     require(all(not e["dependency_proven"] for e in r["edges"]),"candidate promoted to dependency")
+    require(any(s["token"]=="quant.not_in_master.v1" and s["cfg_context"] for s in r["unmatched_operation_like_strings"]),
+            "unmatched operation or cfg evidence missing")
     require(operation_template("{anything}.v1") is None and operation_template("quant.{bad}.v1") is not None,
             "template namespace guard")
     print("DKR_R126_S9C3A2D2_SELF_TEST=PASS comments=true templates=true dynamic=true call_candidates=true")
