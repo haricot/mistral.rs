@@ -19,7 +19,7 @@ import tomllib
 
 import dkr_r126_s9c3a2d1_audit as budget
 from dkr_r126_s9c3a2a_audit import git, sha, source_snapshot, require
-from dkr_r126_s9c3a_audit import tokens, pairs
+from dkr_r126_s9c3a_audit import Rust
 
 ROOT=Path(__file__).resolve().parents[1]
 SCHEMA="dkr.r126.s9c3a2d2.source.v1"
@@ -33,13 +33,15 @@ SINKS={
     "launch_cooperative","get_or_load_dkr_typed_image_func",
     "kernel_cache","catalog","dkr_mmq_func","dkr_mmvq_func",
     "resolve_model_scope","verified_scope_id","read_scope_receipt",
+    "get_or_load_dkr_func","get_or_load_func","get_or_load_custom_func",
+    "dkr_mmvq_plan","dkr_mmq_configs","dkr_moe_function","dkr_moe_admit",
 }
 TYPES={"LaunchRequest","KernelExecutionCache","KernelCatalog","PreparedKernel",
        "VerifiedKernel","ScopeLatch","ScopeReceipt","ModelCapabilityDescriptor",
        "OperationRequirement","ProfileDependency","ProfileMetadata"}
 IDENT=re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 DOTTED=re.compile(r"[A-Za-z0-9_.-]+\Z")
-PRE=re.compile(r"dkr|DKR|LaunchRequest|KernelExecutionCache|KernelCatalog|PreparedKernel|VerifiedKernel|ScopeReceipt|ScopeLatch|ProfileDependency|ModelCapabilityDescriptor|OperationRequirement|ProfileMetadata|prepare_for_device|supports_operation_on_device|prevalidate_launch|prevalidate_cooperative|with_verified_launch|with_prevalidated_launch|launch_cooperative")
+PRE=re.compile(r"dkr|DKR|LaunchRequest|KernelExecutionCache|KernelCatalog|PreparedKernel|VerifiedKernel|ScopeReceipt|ScopeLatch|ProfileDependency|ModelCapabilityDescriptor|OperationRequirement|ProfileMetadata|prepare_for_device|supports_operation_on_device|prevalidate_launch|prevalidate_cooperative|with_verified_launch|with_prevalidated_launch|launch_cooperative|get_or_load_(?:custom_|dkr_)?func|kernel_cache")
 EXTERNAL_CRATES=("candle-core","candle-nn","candle-kernels","candle-flash-attn-v3",
                  "candle-metal-kernels","dkr-kernel-registry")
 MAX_ARCHIVE=256*1024*1024
@@ -146,9 +148,8 @@ def function_ranges(ts,match):
     return out
 
 def scan_file(path,source,operations,template_cache):
-    tok=tokens(source)
-    ts=[x[0] for x in tok]
-    match=pairs(ts)
+    rust=Rust(path,source)
+    tok,ts,match=rust.tok,rust.ts,rust.pairs
     funcs=function_ranges(ts,match)
     newlines=[m.start() for m in re.finditer("\n",source)]
     def line(i):
@@ -159,6 +160,22 @@ def scan_file(path,source,operations,template_cache):
     def owner(i):
         f=enclosing(i)
         return (f[2],line(f[3])) if f else ("<module>",0)
+    def cfg_context(i):
+        # Record syntax only, never evaluate feature reachability here.
+        return [attr for start,end,attrs,_ in rust.attrs if start<=i<end
+                for attr in attrs if attr.startswith(("cfg ","cfg_attr ","test"))]
+    aliases=defaultdict(set)
+    imports=defaultdict(set)
+    for i,t in enumerate(ts):
+        if t!="use" or (i and ts[i-1] in (".","::")):
+            continue
+        j=i+1
+        while j<len(ts) and ts[j]!=";":
+            if ts[j]=="as" and j>i+1 and j+1<len(ts) and IDENT.fullmatch(ts[j-1]) and IDENT.fullmatch(ts[j+1]):
+                aliases[ts[j+1]].add(ts[j-1])
+            if j>=2 and ts[j-1]=="::" and IDENT.fullmatch(ts[j]) and IDENT.fullmatch(ts[j-2]):
+                imports[ts[j]].add(ts[j-2])
+            j+=1
     sites=[]
     for i,t in enumerate(ts):
         found=[]
@@ -189,8 +206,10 @@ def scan_file(path,source,operations,template_cache):
         if category:
             fn,fnline=owner(i)
             sites.append(dict(path=path,line=line(i),function=fn,function_line=fnline,
-                              kind=category,token=v if v is not None else t,operations=found))
-    return dict(tok=tok,ts=ts,funcs=funcs,sites=sites,owner=owner,line=line)
+                              kind=category,token=v if v is not None else t,operations=found,
+                              cfg_context=cfg_context(i)))
+    return dict(tok=tok,ts=ts,funcs=funcs,sites=sites,owner=owner,line=line,
+                aliases=aliases,imports=imports)
 
 def module_names(path):
     p=Path(path)
@@ -215,10 +234,18 @@ def analyse(sources,operations):
         if site["function_line"]:
             key=(site["path"],site["function"],site["function_line"])
             function_ops[key].update(site["operations"])
+    # Resolve explicit #[path] module declarations to tracked file names.
+    # This still does not resolve Rust lexical scope or macro expansion.
+    path_aliases=defaultdict(set)
+    for path,source in sources.items():
+        for filename,mod in re.findall(r'#\s*\[\s*path\s*=\s*"([^"]+\.rs)"\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;',source):
+            candidate=(Path(path).parent/filename).as_posix()
+            if candidate in sources:
+                path_aliases[candidate].add(mod)
     for key in function_ops:
         path,name,line=key
         by_func[name].append(key)
-        for mod in module_names(path):
+        for mod in module_names(path)|path_aliases[path]:
             by_module[(mod,name)].append(key)
     call_names=set(by_func)
     if call_names:
@@ -233,15 +260,29 @@ def analyse(sources,operations):
         r=parsed.get(path) or scan_file(path,source,operations,cache)
         ts=r["ts"]
         for i,name in enumerate(ts):
-            if name not in by_func or ts[i+1:i+2]!=["("] or (i and ts[i-1]=="fn"):
+            if name not in by_func or (i and ts[i-1]=="fn"):
+                continue
+            j=i+1
+            if ts[j:j+2]==["::","<"]:
+                depth=1
+                j+=2
+                while j<len(ts) and depth:
+                    if ts[j]=="<": depth+=1
+                    elif ts[j]==">": depth-=1
+                    j+=1
+            if ts[j:j+1]!=["("]:
                 continue
             qualifier=ts[i-2] if i>=2 and ts[i-1]=="::" else None
             if qualifier and qualifier not in ("self","Self","super","crate"):
-                candidates=by_module.get((qualifier,name),[])
+                mods={qualifier}|r["aliases"].get(qualifier,set())
+                candidates=sorted({k for mod in mods for k in by_module.get((mod,name),[])})
                 reason="qualified_module_name_candidate"
             elif qualifier is None and (i==0 or ts[i-1]!="."):
                 candidates=[k for k in by_func[name] if k[0]==path]
                 reason="same_file_name_candidate"
+                if not candidates and name in r["imports"]:
+                    candidates=sorted({k for mod in r["imports"][name] for k in by_module.get((mod,name),[])})
+                    reason="imported_name_candidate"
             else:
                 candidates=[]
                 reason="unresolved_method_or_path"
@@ -253,7 +294,7 @@ def analyse(sources,operations):
                     kind=reason,caller_operations=sorted(function_ops.get(caller,set())),
                     callee_operations=sorted(set().union(*(function_ops[k] for k in candidates))),
                     dependency_proven=False))
-            elif qualifier or (i and ts[i-1]=="."):
+            elif qualifier or name in r["imports"] or (i and ts[i-1]=="."):
                 # Keep only unresolved calls in files containing catalogue
                 # evidence; generic methods elsewhere are too broad.
                 if path in parsed:
@@ -269,7 +310,7 @@ def analyse(sources,operations):
                        dependency_proven=False) for k,v in sorted(function_ops.items()) if len(v)>1]
     dynamic=[s for s in sites if s["kind"]=="catalogue_api_candidate" and not
              function_ops.get((s["path"],s["function"],s["function_line"]))]
-    return dict(sites=sites,edges=edges,unresolved_calls=unresolved,
+    return dict(sites=sites,edges=edges,unresolved_calls=unresolved,explicit_path_module_aliases={p:sorted(v) for p,v in sorted(path_aliases.items()) if v},
                 dynamic_dispatch_candidates=dynamic,operation_cooccurrence=cooccurrence,
                 hits=hits,files_with_evidence=len(parsed))
 
@@ -334,12 +375,16 @@ def self_test():
 fn prepare(){ let operation=format!("quant.foo.{tag}.v1"); kernel_cache().prepare_for_device(&request,device); }
 fn other(){ let operation="quant.bar.v1"; prepare(); }
 ''',"mistralrs-core/src/bar.rs":'''
-fn run(){ foo::prepare(); }
+#[path = "foo.rs"] mod stages;
+fn run(){ foo::prepare(); stages::prepare::<u32>(); }
+fn via_alias(){ use stages as p; p::prepare(); }
 fn dynamic(){ let request=LaunchRequest{operation:compute()}; cache.prepare_for_device(&request,device); }
 '''}
     r=analyse(sources,ops)
     require(set(r["hits"])==ops-{"quant.missing.v1"},"comment or format matching drift")
     require(any(e["kind"]=="qualified_module_name_candidate" for e in r["edges"]),"qualified caller missing")
+    require(any(e["caller"][1]=="via_alias" for e in r["edges"]),"module alias caller missing")
+    require(r["explicit_path_module_aliases"]["mistralrs-core/src/foo.rs"]==["stages"],"path override missing")
     require(any(e["kind"]=="same_file_name_candidate" for e in r["edges"]),"same-file caller missing")
     require(any(s["function"]=="dynamic" for s in r["dynamic_dispatch_candidates"]),"dynamic sink omitted")
     require(all(not e["dependency_proven"] for e in r["edges"]),"candidate promoted to dependency")
