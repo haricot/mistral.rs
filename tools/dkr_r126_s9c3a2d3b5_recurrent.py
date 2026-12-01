@@ -27,6 +27,9 @@ REVIEW={
     P+"dynamic_conv.rs":"d2fb4b8a01290e2e2aeaf97abeeefb5299a88352",
     P+"dflash_context_dynamic.rs":"e49400d88ae6f1f5345193844a207986699bb537",
     P+"hyper_connection_dynamic.rs":"310299526a68e4e4b0c518e1d721211dd8329b3a",
+    "mistralrs-quant/src/lfm3_dynamic.rs":"2729ae8427c4ad9665dfe03cca0ac37620d0a4a1",
+    "mistralrs-quant/src/lfm3_conv/cuda.rs":"78c9e722ff20fb7c831b1110778c8f04bf226079",
+    "mistralrs-quant/src/lfm3_spatial_conv.rs":"8ebf0c372a4ef389d690170c12849319899ef129",
     L+"cuda.rs":"d0ac6781a8b48538b0959c793b0393e19c39c36a",
     L+"moe_cuda.rs":"fa6bc04621100d7dcda8abc1919d9ac846a822fd",
     L+"execution.rs":"1d3e847ba44269e53057a64bf605cf69d7fb0021",
@@ -121,12 +124,16 @@ def contracts(cc):
         envelopes["ssm"].add((f"state_space.ssm_scan_f32.cf{cf}.v1",f"cuda.ssm_scan.f32.cf{cf}.v1"))
     for dt,v in itertools.product(DT,("k2","generic")):
         add(envelopes,"dynamic-conv","convolution.dynamic."+v,"dkr_dynamic_conv_"+dt+"_"+v)
+    for dt in DT:
+        for mode,bias in itertools.product(("generic","width7"),("nobias","bias")):
+            add(envelopes,"lfm3-conv","lfm3.causal."+mode+"."+bias,"dkr_lfm3_causal_"+dt+"_"+mode+"_"+bias)
+        add(envelopes,"lfm3-conv","lfm3.spatial","dkr_lfm3_spatial_"+dt)
     require(not set(exact)&set(envelopes),"review family overlap")
     counts={f:len(v) for f,v in {**exact,**envelopes}.items()}
     require(counts=={"dense-lora":4,"routed-metadata":6,"routed-simt":9,"routed-wmma":2 if cc==80 else 0,
         "dflash-context":9,"hyper-connection":23,"gdn-recurrence":55 if cc==80 else 49,
         "gdn-preparation":14,"gdn-decode":42 if cc==80 else 30,"gdn-transaction":15,
-        "gdn-checkpoint":22,"gdn-speculative":59 if cc==80 else 54,"ssm":4,"dynamic-conv":6},
+        "gdn-checkpoint":22,"gdn-speculative":59 if cc==80 else 54,"ssm":4,"dynamic-conv":6,"lfm3-conv":15},
         "independent contract cardinality drift")
     return exact,envelopes
 
@@ -153,7 +160,7 @@ def local_relations(cc,available):
             "nonempty selected rows and admitted dense route")
     add("routed_metadata",[[q("routed_metadata",op+".u32")] for op in
         ("reset","count","scan_tiles","scan_sums","finalize","scatter")],
-        "grouped metadata construction; scan_sums conditional on tile count")
+        "admitted grouped metadata construction; scan_sums follows scan_tiles")
     for dt in DT:
         add("routed_simt_grouped_"+dt,[[q("routed_simt","grouped_shrink."+dt)],
             [q("routed_simt","grouped_expand."+dt)]],"grouped SIMT route; direct route is an alternative")
@@ -238,7 +245,7 @@ def self_test():
         exact,env=contracts(cc)
         fixture={**exact,**env}
         reviewed=reconcile(fixture,cc)
-        require(len(reviewed)==14,"family count")
+        require(len(reviewed)==15,"family count")
         local_relations(cc,{o for rows in fixture.values() for o,i in rows})
         old=[dict(family=f,status="planned",exact_profiles=0,conservative_profiles=0,
                   residual_profiles=len(v),residual_identities=sorted(v)) for f,v in fixture.items()]
@@ -257,7 +264,7 @@ def self_test():
                   residual_profiles=1,residual_identities=[other])
         kept=extend(old+[rest],{**fixture,"unreviewed":{other}},reviewed)
         require(kept[-1]["residual_identities"]==[other],"unreviewed identity promoted")
-    print(f"DKR_R126_S9C3A2D3B5_SELF_TEST=PASS targets=2 reviewed_families=14 negative_cases={negative}")
+    print(f"DKR_R126_S9C3A2D3B5_SELF_TEST=PASS targets=2 reviewed_families=15 negative_cases={negative}")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
