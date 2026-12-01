@@ -7,6 +7,9 @@ evidence only; never use the temporary manifests as runtime artifacts.
 """
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
+import copy
+import time
 import hashlib
 import importlib.util
 import inspect
@@ -226,7 +229,55 @@ def consolidation(records,cc,lim):
         proposed_physical_fits=projected<=lim["physical"],
         active_model_scope_fit_proven=False,candidates=candidates)
 
+# Scope memoization explicitly to one cumulative audit invocation. Never reuse
+# a disk report, compiled artifact, or synthetic PTX as qualification evidence.
+_ACTIVE_SESSION = None
+
+class InventorySession:
+    def __init__(self):
+        self.entries = {}
+        self.stats = dict(misses=0, hits=0, inventory_seconds=0.0)
+
+    def run(self, root, compute):
+        root = Path(root).resolve()
+        head = git(root,"rev-parse","HEAD")
+        snapshot = source_snapshot(root)
+        fingerprint = (head,snapshot)
+        if root in self.entries:
+            saved,report = self.entries[root]
+            require(saved==fingerprint,"source or Cargo.lock changed within inventory session")
+            self.stats["hits"]+=1
+            print(f"DKR_R126_S9C3A2A_CACHE=HIT head={head[:12]} hits={self.stats['hits']} scope=process_session",flush=True)
+            return copy.deepcopy(report)
+        start=time.perf_counter()
+        report=compute(root)
+        require(report["source_head"]==head and all(report[k]==v for k,v in snapshot.items()),
+                "cached inventory provenance mismatch")
+        require(git(root,"rev-parse","HEAD")==head and source_snapshot(root)==snapshot,
+                "source changed during inventory session")
+        self.entries[root]=(fingerprint,copy.deepcopy(report))
+        self.stats["misses"]+=1
+        self.stats["inventory_seconds"]+=time.perf_counter()-start
+        print(f"DKR_R126_S9C3A2A_CACHE=MISS head={head[:12]} misses={self.stats['misses']} inventory_seconds={self.stats['inventory_seconds']:.3f} scope=process_session",flush=True)
+        return report
+
+@contextmanager
+def audit_session():
+    global _ACTIVE_SESSION
+    require(_ACTIVE_SESSION is None,"nested inventory session")
+    session=InventorySession()
+    _ACTIVE_SESSION=session
+    try:
+        yield session.stats
+    finally:
+        _ACTIVE_SESSION=None
+
 def audit(root):
+    if _ACTIVE_SESSION is None:
+        return _audit_uncached(root)
+    return _ACTIVE_SESSION.run(root,_audit_uncached)
+
+def _audit_uncached(root):
     from dkr_r126_s9c3a1c6_2c_audit import audit as previous
     head=git(root,"rev-parse","HEAD")
     snapshot=source_snapshot(root)
