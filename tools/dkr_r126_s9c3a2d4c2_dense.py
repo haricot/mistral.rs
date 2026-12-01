@@ -32,6 +32,12 @@ PINS={
     "mistralrs-quant/src/gemv/dynamic.rs":"cc6deeccf9e41120910dedec0acdd445fe0fa9ec",
     "mistralrs-quant/src/rotary/mod.rs":"cd00566e83087f0cbb8707619fc97016123425d1",
     "mistralrs-quant/src/rotary/dynamic.rs":"fec8fd417bd44112a0607262e1abd93a9189fd67",
+    "mistralrs-quant/src/embedding/mod.rs":"57e6be61b75d75544297dc47c9706115af98bebf",
+    "mistralrs-quant/src/embedding/cuda_dynamic.rs":"742048eb209496afad156b45cd8ba143e1dbfd27",
+    "mistralrs-quant/src/utils/ops.rs":"6315f1ce6d34be17565f11be2b25d2ef37746375",
+    "mistralrs-quant/src/utils/typed_glu.rs":"61541de7a8b3943254438fd9d27b62cd7fce761d",
+    "mistralrs-paged-attn/src/cuda/backend/mod.rs":"49f316da7ae9390eb257356b4827ecec556b33af",
+    "mistralrs-paged-attn/src/cuda/backend/flashinfer_hnd_io_dynamic.rs":"c8bfc1d6ce53fcfa87350a6e17331ef059ee957b",
     "mistralrs-paged-attn/src/cuda/backend/flashinfer_decode_dynamic.rs":"76cacfacfd136c4565f990d6dd3e941a933752d8",
 }
 
@@ -172,6 +178,13 @@ def scenario_intent(g,dt,backend):
     if backend=="flashinfer_decode":
         require(hd in (64,128,256,512) and g["kv_groups"] in (1,2,3,4,5,6,7,8,16),
                 "FlashInfer unsupported head/group")
+        # Include the cache store and all reviewed signed/unsigned metadata
+        # gather alternatives. The caller's actual metadata dtype is unknown.
+        selected.append(("flashinfer-hnd-io","kv_cache.flashinfer.hnd.store_plain.b256.v1","admitted_hnd_store"))
+        for bt in ("i32","u32"):
+            for ot in ("i32","u32"):
+                selected.append(("flashinfer-hnd-io",f"kv_cache.flashinfer.hnd.gather_plain_{bt}_{ot}.b256.v1",
+                    "admitted_hnd_gather_metadata_alternative"))
         windows=[]
         if g["non_window_layers"]:windows.append(0)
         if g["local_window_layers"]:windows.append(1)
@@ -181,6 +194,26 @@ def scenario_intent(g,dt,backend):
                 flashes.append((f"attention.flashinfer.decode.{suffix}",
                     f"cuda.flashinfer_decode.{dt}.plain.safe2.{suffix}"))
     return selected,flashes
+
+def exact_dense_candidates(g,dt):
+    # Both ID widths are admitted by the typed embedding adapter. The
+    # effective request's ID dtype is not observed at config extraction.
+    result=[]
+    for ids in ("u32","i64"):
+        tag=f"plain_none_{ids}.{dt}"
+        result.append(("embedding-gather",f"quant.embedding.{tag}.v1",
+            "cuda.dkr_embedding_"+tag.replace(".","_")+".v1","dense_device_embedding"))
+    if g["hidden_act"] in ("silu","swish","gelu","gelu_new","gelu_pytorch_tanh","relu","sigmoid"):
+        result.append(("fused-glu",f"quant.glu.pair.{dt}.v1",
+            f"cuda.dkr_fused_glu_pair_{dt}.v1","eligible_dense_mlp_pair_or_packed_glu"))
+    return result
+
+def projection_shapes(g):
+    h,q,k,i,v=(g[k] for k in ("hidden_size","query_width","kv_width","intermediate_size","vocab_size"))
+    return [dict(site=site,input_features=a,output_features=b,bias=False) for site,a,b in (
+        ("q_proj",h,q),("k_proj",h,k),("v_proj",h,k),("o_proj",q,h),
+        ("gate_proj",h,i),("up_proj",h,i),("down_proj",i,h),("lm_head",h,v),
+        ("qkv_packed_candidate",h,q+2*k),("gate_up_packed_candidate",h,2*i))]
 
 def project(g,dt,backend,target,cc,limit):
     import dkr_r126_s9c3a2d4a_selection as selection
@@ -193,6 +226,12 @@ def project(g,dt,backend,target,cc,limit):
     roots=[];reasons=[]
     for family,op,reason in env:
         sel=dict(mode=selection.ENVELOPE,family=family,operation=op)
+        roots.append(sel);reasons.append(dict(selector=sel,condition=reason))
+    for family,op,impl,reason in exact_dense_candidates(g,dt):
+        k=op,impl
+        require(k in index and index[k]["family"]==family and
+            index[k]["classification"]==selection.EXACT,"missing dense exact candidate: "+str(k))
+        sel=closure.exact_selector(index,k)
         roots.append(sel);reasons.append(dict(selector=sel,condition=reason))
     for k in flashes:
         require(k in index and index[k]["family"]=="flashinfer-decode" and
@@ -214,13 +253,13 @@ def project(g,dt,backend,target,cc,limit):
         f=index[k]["family"];families[f]=families.get(f,0)+1
     # Explicit gaps remain even when the candidate set fits the logical limit.
     gaps=["effective_loader_configuration","actual_weight_formats_and_dtypes","actual_device_and_feature_policy",
-        "projection_dispatch_and_fallbacks","embedding_dispatch","mlp_activation_and_fused_projection",
+        "projection_dispatch_and_fallbacks","effective_embedding_storage_and_dispatch","mlp_activation_and_fused_projection",
         "prefill_attention_and_mask_dispatch","kv_cache_io_and_layout","request_and_sampling_policy",
         "model_reachability","physical_budget_and_native_admission"]
     return dict(target_cc=cc,scenario=dict(activation_dtype=dt,weight_format="dense_same_dtype",
         tensor_parallel_size=1,attention_backend=backend,cache_dtype=dt,cache_layout="hnd" if flashes else "unresolved",
         config_overrides=False,dkr_paths_enabled=True,phases=["prefill","decode"],hypothetical=True),
-        selectors=roots,selector_conditions=reasons,seed_profiles=len(seeds),selected_profiles=len(final),
+        projection_shapes=projection_shapes(g),selectors=roots,selector_conditions=reasons,seed_profiles=len(seeds),selected_profiles=len(final),
         merge_profiles=len(final-seeds),requirements=closed["requirements"],family_counts=families,
         logical_limit=limit,partial_union_fits=True,physical_budget_proven=False,
         unresolved=gaps,coverage="partial",deployable_descriptor_emitted=False)
@@ -249,6 +288,10 @@ def self_test():
     require(len(flashes)==2 and all(".d128.g4.w0.s0." in k[0] for k in flashes),"Qwen3 flash geometry")
     require(("add-rms-norm","tensor.add_rms_norm.vec8.b320.v1","aligned_half_add_rms") in env,"Qwen3 vec8 geometry")
     require(any("qk_pos.b128" in op for _,op,_ in env),"Qwen3 QK norm route")
+    require(sum(f=="flashinfer-hnd-io" for f,_,_ in env)==5,"HND metadata alternative union")
+    require(len(exact_dense_candidates(qg,"f16"))==3,"dense embedding/GLU candidates")
+    shapes={r["site"]:(r["input_features"],r["output_features"]) for r in projection_shapes(qg)}
+    require(shapes["q_proj"]==(2560,4096) and shapes["o_proj"]==(4096,2560) and shapes["qkv_packed_candidate"]==(2560,6144),"projection dimensions")
     env,flashes=scenario_intent(lg,"f32","sdpa")
     require(not flashes and not any("qk_pos" in op or ".vec8." in op for _,op,_ in env),"Llama/F32 route leakage")
     window=config_geometry({**q,"sliding_window":4096,"use_sliding_window":True,"max_window_layers":20})
