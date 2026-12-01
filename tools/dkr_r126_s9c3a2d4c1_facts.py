@@ -39,9 +39,8 @@ DTYPES={"f16","bf16","f32","f64","fp8_e4m3","fp8_e5m2","i8","u8","i16","i32","i6
 PHASES={"prefill","decode","verify","embedding","scoring"}
 SAMPLERS={"greedy","top_k","top_p","categorical","ranked","rejection","dflash","other"}
 MODES={"generation","speculative_generation","embedding","scoring","other"}
-CONFIG={"checkpoint_config","checkpoint_metadata","effective_config","reviewed_source"}
+CONFIG={"checkpoint_config","checkpoint_metadata","effective_config"}
 CHECKPOINT={"checkpoint_config","checkpoint_metadata"}
-EFFECTIVE={"loader_resolution","effective_config","reviewed_source"}
 LOADER={"loader_resolution"}
 POLICY={"request_policy"}
 PROBE={"device_probe"}
@@ -78,7 +77,7 @@ def fields(v,expected,label):
 MODEL={
     "architecture":(ident,CONFIG,False),
     "model_kind":(enum(MODEL_KINDS),CONFIG,False),
-    "checkpoint_format":(enum({"safetensors","gguf","uqff","other"}),CHECKPOINT,False),
+    "checkpoint_format":(enum({"safetensors","gguf","uqff","other"}),{"checkpoint_metadata"},False),
     "checkpoint_quantization":(ident,CHECKPOINT,True),
     "hidden_size":(pos,CONFIG,True),
     "intermediate_size":(pos,CONFIG,True),
@@ -128,20 +127,25 @@ def na(reason,*evidence):return dict(state="not_applicable",reason=reason,eviden
 def state(f):return f["state"]
 def value(f):return f["value"] if state(f)=="known" else None
 
-def refs(row,evidence,allowed,label):
+def refs(row,evidence,allowed,label,scope):
     ids=row["evidence"]
     require(members(ident)(ids),"invalid evidence references: "+label)
     require(all(i in evidence for i in ids),"unknown evidence reference: "+label)
-    require(any(evidence[i]["kind"] in allowed for i in ids),"inadmissible evidence kind: "+label)
+    require(all(evidence[i]["scope"]==scope or
+        (evidence[i]["kind"]=="reviewed_source" and evidence[i]["scope"]=="shared") for i in ids),
+        "evidence scope mismatch: "+label)
+    require(any(evidence[i]["kind"] in allowed for i in ids) and
+        all(evidence[i]["kind"] in allowed|{"reviewed_source"} for i in ids),
+        "inadmissible evidence kind: "+label)
 
-def normalize_fact(f,spec,evidence,label):
+def normalize_fact(f,spec,evidence,label,scope):
     check,allowed,allow_na=spec
     require(isinstance(f,dict),"invalid fact: "+label)
     status=f.get("state")
     if status=="known":
         fields(f,{"state","value","evidence"},label)
         require(check(f["value"]),"invalid fact value: "+label)
-        refs(f,evidence,allowed,label)
+        refs(f,evidence,allowed,label,scope)
         result=copy.deepcopy(f)
         if isinstance(result["value"],list):result["value"].sort()
         result["evidence"].sort()
@@ -153,12 +157,12 @@ def normalize_fact(f,spec,evidence,label):
     require(status=="not_applicable" and allow_na,"invalid fact state: "+label)
     fields(f,{"state","reason","evidence"},label)
     require(ident(f["reason"]),"invalid not-applicable reason: "+label)
-    refs(f,evidence,allowed,label)
+    refs(f,evidence,allowed,label,scope)
     return dict(state=status,reason=f["reason"],evidence=sorted(f["evidence"]))
 
-def normalize_fields(row,spec,evidence,label):
+def normalize_fields(row,spec,evidence,label,scope):
     fields(row,spec,label)
-    return {k:normalize_fact(row[k],spec[k],evidence,label+"."+k) for k in sorted(spec)}
+    return {k:normalize_fact(row[k],spec[k],evidence,label+"."+k,scope) for k in sorted(spec)}
 
 def bounded_list(v,maximum,label):
     require(isinstance(v,list) and 0<len(v)<=maximum,"invalid "+label+" count")
@@ -166,7 +170,7 @@ def bounded_list(v,maximum,label):
 def validate_component(c):
     m,e=c["model"],c["effective"]
     kind=value(m["model_kind"])
-    if kind in {"dense_transformer","moe_transformer"}:
+    if kind in ("dense_transformer","moe_transformer"):
         for name in ("hidden_size","intermediate_size","num_hidden_layers","vocab_size",
                      "attention_heads","kv_heads","head_dim","max_position_embeddings"):
             require(state(m[name])!="not_applicable","transformer geometry marked not applicable: "+name)
@@ -184,16 +188,16 @@ def validate_component(c):
 
 def normalize(raw):
     fields(raw,{"schema","origin","model","evidence","device","components","requests"},"model facts")
-    require(raw["schema"]==SCHEMA and raw["origin"] in ORIGINS and string(raw["model"]),"invalid model facts header")
+    require(raw["schema"]==SCHEMA and enum(ORIGINS)(raw["origin"]) and string(raw["model"]),"invalid model facts header")
     bounded_list(raw["evidence"],MAX_EVIDENCE,"evidence")
     evidence={}
     for entry in raw["evidence"]:
-        fields(entry,{"id","kind","sha256","locator"},"evidence")
+        fields(entry,{"id","kind","scope","sha256","locator"},"evidence")
         i=entry["id"]
-        require(ident(i) and i not in evidence and entry["kind"] in KINDS and hexsha(entry["sha256"])
+        require(ident(i) and i not in evidence and enum(KINDS)(entry["kind"]) and string(entry["scope"],530) and hexsha(entry["sha256"])
                 and string(entry["locator"]),"invalid or duplicate evidence")
         evidence[i]=dict(entry)
-    dev=normalize_fields(raw["device"],DEVICE,evidence,"device")
+    dev=normalize_fields(raw["device"],DEVICE,evidence,"device","device")
     backend=value(dev["backend"])
     cc=dev["compute_capability"]
     if backend=="cuda":require(state(cc)!="not_applicable","CUDA compute capability not applicable")
@@ -205,13 +209,13 @@ def normalize(raw):
     for c in raw["components"]:
         fields(c,{"id","role","metadata_evidence","model","effective"},"component")
         i=c["id"]
-        require(ident(i) and i not in components and c["role"] in ROLES,"invalid or duplicate component")
+        require(ident(i) and i not in components and enum(ROLES)(c["role"]),"invalid or duplicate component")
         ref=c["metadata_evidence"]
-        require(ident(ref) and ref in evidence and evidence[ref]["kind"] in CHECKPOINT|{"effective_config"},
+        require(ident(ref) and ref in evidence and evidence[ref]["scope"]=="component."+i and evidence[ref]["kind"] in CHECKPOINT|{"effective_config"},
                 "missing component metadata evidence")
         row=dict(id=i,role=c["role"],metadata_evidence=ref,
-            model=normalize_fields(c["model"],MODEL,evidence,i+".model"),
-            effective=normalize_fields(c["effective"],EFFECTIVE_FIELDS,evidence,i+".effective"))
+            model=normalize_fields(c["model"],MODEL,evidence,i+".model","component."+i),
+            effective=normalize_fields(c["effective"],EFFECTIVE_FIELDS,evidence,i+".effective","component."+i))
         validate_component(row)
         components[i]=row
     targets=[i for i,c in components.items() if c["role"]=="target"]
@@ -221,10 +225,10 @@ def normalize(raw):
     for request in raw["requests"]:
         fields(request,{"id","mode","components","facts"},"request")
         i=request["id"]
-        require(ident(i) and i not in requests and request["mode"] in MODES,"invalid or duplicate request")
+        require(ident(i) and i not in requests and enum(MODES)(request["mode"]),"invalid or duplicate request")
         ids=request["components"]
         require(members(ident)(ids) and set(ids)<=set(components) and targets[0] in ids,"invalid request components")
-        facts=normalize_fields(request["facts"],REQUEST,evidence,i+".request")
+        facts=normalize_fields(request["facts"],REQUEST,evidence,i+".request","request."+i)
         phases=value(facts["phases"])
         if request["mode"]=="speculative_generation":
             require(any(components[x]["role"]=="draft" for x in ids),"speculative request lacks draft component")
@@ -280,17 +284,18 @@ def fixture(cc):
     # represented by these illustrative dimensions.
     raw=dict(schema=SCHEMA,origin="synthetic_fixture",model="fixture-dense-with-draft",
         evidence=[],device={},components=[],requests=[])
-    def evidence(i,kind):
-        raw["evidence"].append(dict(id=i,kind=kind,sha256=digest(["synthetic",i,kind,cc]),locator="fixture:"+i))
+    def evidence(i,kind,scope):
+        raw["evidence"].append(dict(id=i,kind=kind,scope=scope,sha256=digest(["synthetic",i,kind,scope,cc]),locator="fixture:"+i))
         return i
-    dev=evidence("device","device_probe")
+    dev=evidence("device","device_probe","device")
     raw["device"]=dict(backend=known("cuda",dev),compute_capability=known(cc,dev))
     for i,arch,role in (("target","Qwen3ForCausalLM","target"),("draft","LlamaForCausalLM","draft")):
-        cfg=evidence(i+".config","checkpoint_config")
-        loader=evidence(i+".loader","loader_resolution")
+        cfg=evidence(i+".config","checkpoint_config","component."+i)
+        metadata=evidence(i+".metadata","checkpoint_metadata","component."+i)
+        loader=evidence(i+".loader","loader_resolution","component."+i)
         m={k:unknown("not_extracted") for k in MODEL}
         m.update(architecture=known(arch,cfg),model_kind=known("dense_transformer",cfg),
-            checkpoint_format=known("safetensors",cfg),checkpoint_quantization=na("not_declared",cfg),
+            checkpoint_format=known("safetensors",metadata),checkpoint_quantization=na("not_declared",cfg),
             hidden_size=known(2560 if role=="target" else 1024,cfg),intermediate_size=known(4096,cfg),
             num_hidden_layers=known(4,cfg),vocab_size=known(32000,cfg),attention_heads=known(32 if role=="target" else 8,cfg),
             kv_heads=known(8 if role=="target" else 2,cfg),head_dim=known(128,cfg),
@@ -300,9 +305,9 @@ def fixture(cc):
         e.update(activation_dtype=known("f16" if role=="target" else "bf16",loader),
             weight_formats=known(["dense.f16","gguf.q4_k"] if role=="target" else ["dense.bf16"],loader),
             tensor_parallel_size=known(1,loader),max_model_len=known(2048,loader))
-        raw["components"].append(dict(id=i,role=role,metadata_evidence=cfg,model=m,effective=e))
-    policy=evidence("policy","request_policy")
+        raw["components"].append(dict(id=i,role=role,metadata_evidence=metadata,model=m,effective=e))
     def request(i,mode,ids,phases,samplers):
+        policy=evidence(i+".policy","request_policy","request."+i)
         return dict(id=i,mode=mode,components=ids,facts=dict(phases=known(phases,policy),
             sampling_modes=known(samplers,policy),max_batch=known(2,policy),
             max_query_tokens=unknown("request_bound_not_extracted"),max_context_tokens=known(2048,policy),
@@ -354,15 +359,18 @@ def self_test():
             kv_cache_layout=na("no_cache","target.loader")),"cache dtype without")
         mutate(lambda x:x["components"][1].update(role="target"),"exactly one target")
         mutate(lambda x:x["components"][1].update(id="target"),"duplicate component")
+        mutate(lambda x:x["components"][0]["effective"].update(activation_dtype=known("bf16","draft.loader")),"evidence scope")
+        mutate(lambda x:x["requests"][0]["facts"].update(max_batch=known(2,"speculative.policy")),"evidence scope")
+        mutate(lambda x:x["components"][0].update(metadata_evidence="draft.metadata"),"component metadata evidence")
         mutate(lambda x:x["requests"][1].update(components=["target"]),"lacks draft")
         mutate(lambda x:x["requests"][0].update(components=["target","absent"]),"request components")
-        mutate(lambda x:x["requests"][1]["facts"].update(phases=known(["decode"],"policy")),"verify phase")
-        mutate(lambda x:x["requests"][0]["facts"].update(cuda_graph=known(1,"policy")),"fact value")
+        mutate(lambda x:x["requests"][1]["facts"].update(phases=known(["decode"],"speculative.policy")),"verify phase")
+        mutate(lambda x:x["requests"][0]["facts"].update(cuda_graph=known(1,"ordinary.policy")),"fact value")
         mutate(lambda x:x["device"].update(backend=known("cpu","device")),"non-CUDA")
         mutate(lambda x:x["device"].update(compute_capability=na("absent","device")),"CUDA compute capability")
         mutate(lambda x:x["evidence"][0].update(sha256="0"),"invalid or duplicate evidence")
         mutate(lambda x:x["evidence"].append(copy.deepcopy(x["evidence"][0])),"invalid or duplicate evidence")
-        mutate(lambda x:x["evidence"].append(dict(id="unused",kind="reviewed_source",sha256="b"*64,locator="fixture")),"unused evidence")
+        mutate(lambda x:x["evidence"].append(dict(id="unused",kind="reviewed_source",scope="shared",sha256="b"*64,locator="fixture")),"unused evidence")
         reject(lambda:partial_descriptor(raw,"a"*64,80 if cc==61 else 61),"does not match")
         reject(lambda:partial_descriptor(raw,"bad",cc),"source index digest")
     print(f"DKR_R126_S9C3A2D4C1_SELF_TEST=PASS targets=2 negative_cases={negatives} deterministic=true partial_only=true",flush=True)
@@ -385,6 +393,10 @@ def audit(root,explicit,input_path):
     import dkr_r126_s9c3a2d4b4_conditional as prior_stage
     started=time.perf_counter()
     validate_pins(root)
+    external_facts=read_facts(input_path) if input_path is not None else None
+    if external_facts is not None:
+        require(external_facts["origin"]=="external_normalized","external input must declare external_normalized origin")
+        require(value(external_facts["device"]["compute_capability"]) in (61,80),"external input target not reviewed")
     negative=self_test()
     snap=inventory.source_snapshot(root)
     head=inventory.git(root,"rev-parse","HEAD")
@@ -401,9 +413,8 @@ def audit(root,explicit,input_path):
             coverage="partial",requirements_extracted=False)
         print(f"DKR_R126_S9C3A2D4C1_TARGET cc={cc} components={len(facts['components'])} requests={len(facts['requests'])} coverage=partial requirements_extracted=false",flush=True)
     external=None
-    if input_path is not None:
-        facts=read_facts(input_path)
-        require(facts["origin"]=="external_normalized","external input must declare external_normalized origin")
+    if external_facts is not None:
+        facts=external_facts
         cc=value(facts["device"]["compute_capability"])
         require(str(cc) in reports,"external input target not reviewed")
         external=dict(normalized_facts=facts,facts_sha256=digest(facts),
