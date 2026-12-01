@@ -50,9 +50,14 @@ def trace_worker(root,scratch,worker):
     dirs=set()
     unsafe=[]
     def record(value,directory=False):
-        if isinstance(value,int) or value is None:
-            unsafe.append("descriptor-relative filesystem observation")
-            return
+        if isinstance(value,int):
+            # shutil.rmtree uses descriptor-relative enumeration on Linux
+            # while cleaning the synthetic legacy stamper's private scratch.
+            try:value=os.readlink("/proc/self/fd/"+str(value))
+            except OSError:
+                unsafe.append("unresolved descriptor-relative observation")
+                return
+        if value is None:value=os.getcwd()
         try:p=Path(os.path.abspath(os.fsdecode(value)))
         except (TypeError,ValueError):
             unsafe.append("unrecognized filesystem observation")
@@ -69,6 +74,9 @@ def trace_worker(root,scratch,worker):
         if event=="open":
             value,mode,flags=args
             if isinstance(value,int):return
+            if not isinstance(value,(str,bytes,os.PathLike)):
+                unsafe.append("unrecognized open path")
+                return
             p=Path(os.path.abspath(os.fsdecode(value)))
             if inside(p,scratch):return
             if flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND):
@@ -145,6 +153,8 @@ class PlanCache:
         self.root=Path(root).resolve()
         self.worker=Path(worker).resolve()
         self.stdlib=Path(sysconfig.get_path("stdlib")).resolve()
+        self.stdlib_zip=self.stdlib.parent/f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+        self.cache_module=Path(__file__).resolve()
         self.enabled=enabled
         self.store=Store(path or self.root/"target/dkr-r126-static-closure/source-plan-cache-v1",enabled)
         raw=subprocess.check_output(["git","-C",str(self.root),"ls-files","-z"])
@@ -185,7 +195,8 @@ class PlanCache:
                 p=Path(name)
                 require(p.is_absolute(),"relative dependency trace")
                 real=p.resolve()
-                require(inside(real,self.root) or inside(real,self.stdlib) or real==self.worker,
+                require(inside(real,self.root) or inside(real,self.stdlib) or
+                        real in (self.worker,self.cache_module,self.stdlib_zip),
                         "external plan dependency: "+name)
                 if inside(real,self.root) and kind=="files" and real.exists():
                     require(real.relative_to(self.root).as_posix() in self.tracked,"untracked plan dependency: "+name)
@@ -239,7 +250,7 @@ class PlanCache:
                     cacheable=True
                 except (ValueError,OSError,TypeError,KeyError) as exc:
                     print(f"DKR_R126_PLAN_CACHE_BYPASS cc={cc} family={family} reason={exc}",flush=True)
-        if cacheable:self.eligible[(family,cc)]=(key,digest(rows))
+        if cacheable:self.eligible[(family,cc)]=(key,digest(rows),source,fast_math)
         elapsed=time.perf_counter()-started
         self.rows.append(dict(family=family,cc=cc,status=status,cacheable=cacheable,
             seconds=elapsed,lookup_seconds=lookup_seconds,worker_seconds=worker_seconds))
@@ -259,7 +270,8 @@ class PlanCache:
             # Fresh instance and on-disk lookup: no in-memory plan result is
             # used to satisfy the warm replay.
             other=PlanCache(self.root,self.worker,self.base["limits"],True,self.store.path,self.shared)
-            for (family,cc),(key,expected) in sorted(self.eligible.items()):
+            for (family,cc),(key,expected,source,fast_math) in sorted(self.eligible.items()):
+                require(other.key(family,cc,source,fast_math)==key,"warm input fingerprint drift: "+family)
                 rows,status=other.lookup(key,cc)
                 require(status=="hit" and digest(rows)==expected,"warm receipt replay mismatch: "+family)
                 summary["warm_verified"]+=1
