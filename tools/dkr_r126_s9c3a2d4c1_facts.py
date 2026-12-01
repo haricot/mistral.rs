@@ -39,9 +39,10 @@ DTYPES={"f16","bf16","f32","f64","fp8_e4m3","fp8_e5m2","i8","u8","i16","i32","i6
 PHASES={"prefill","decode","verify","embedding","scoring"}
 SAMPLERS={"greedy","top_k","top_p","categorical","ranked","rejection","dflash","other"}
 MODES={"generation","speculative_generation","embedding","scoring","other"}
-CONFIG={"checkpoint_config","checkpoint_metadata","effective_config"}
+CONFIG={"checkpoint_config","checkpoint_metadata"}
 CHECKPOINT={"checkpoint_config","checkpoint_metadata"}
 LOADER={"loader_resolution"}
+EFFECTIVE_CONFIG={"effective_config","loader_resolution"}
 POLICY={"request_policy"}
 PROBE={"device_probe"}
 
@@ -91,7 +92,14 @@ MODEL={
     "qk_norm":(boolean,CONFIG,True),
     "tie_word_embeddings":(boolean,CONFIG,True),
 }
+# Effective geometry is independent of the checkpoint declaration: overrides
+# and loader transformations can change these values. No fallback from MODEL.
+EFFECTIVE_GEOMETRY={k:(check,EFFECTIVE_CONFIG,allow_na) for k,(check,_,allow_na) in MODEL.items()
+                    if k not in ("checkpoint_format","checkpoint_quantization")}
 EFFECTIVE_FIELDS={
+    **EFFECTIVE_GEOMETRY,
+    "local_attention_heads":(pos,LOADER,True),
+    "local_kv_heads":(pos,LOADER,True),
     "activation_dtype":(enum(DTYPES),LOADER,False),
     "weight_formats":(members(ident),LOADER,False),
     "attention_backend":(ident,LOADER,True),
@@ -169,15 +177,21 @@ def bounded_list(v,maximum,label):
 
 def validate_component(c):
     m,e=c["model"],c["effective"]
-    kind=value(m["model_kind"])
-    if kind in ("dense_transformer","moe_transformer"):
-        for name in ("hidden_size","intermediate_size","num_hidden_layers","vocab_size",
-                     "attention_heads","kv_heads","head_dim","max_position_embeddings"):
-            require(state(m[name])!="not_applicable","transformer geometry marked not applicable: "+name)
+    for geometry in (m,e):
+        if value(geometry["model_kind"]) in ("dense_transformer","moe_transformer"):
+            for name in ("hidden_size","intermediate_size","num_hidden_layers","vocab_size",
+                         "attention_heads","kv_heads","head_dim","max_position_embeddings"):
+                require(state(geometry[name])!="not_applicable","transformer geometry marked not applicable: "+name)
+        h,k=value(geometry["attention_heads"]),value(geometry["kv_heads"])
+        if h is not None and k is not None:
+            require(k<=h and h%k==0,"invalid attention head grouping")
+    if value(e["model_kind"]) in ("dense_transformer","moe_transformer"):
         require(state(e["attention_backend"])!="not_applicable","transformer attention marked not applicable")
-    h,k=value(m["attention_heads"]),value(m["kv_heads"])
+        require(all(state(e[k])!="not_applicable" for k in ("local_attention_heads","local_kv_heads")),
+                "transformer local attention geometry marked not applicable")
+    h,k=value(e["local_attention_heads"]),value(e["local_kv_heads"])
     if h is not None and k is not None:
-        require(k<=h and h%k==0,"invalid attention head grouping")
+        require(k<=h and h%k==0,"invalid local attention head grouping")
     # Do NOT impose hidden_size == heads*head_dim. Qwen3 permits an explicit
     # head dimension independent of that division. Do NOT infer effective
     # formats, cache dtype, or max length from checkpoint metadata.
@@ -292,6 +306,7 @@ def fixture(cc):
     for i,arch,role in (("target","Qwen3ForCausalLM","target"),("draft","LlamaForCausalLM","draft")):
         cfg=evidence(i+".config","checkpoint_config","component."+i)
         metadata=evidence(i+".metadata","checkpoint_metadata","component."+i)
+        effective_cfg=evidence(i+".effective_config","effective_config","component."+i)
         loader=evidence(i+".loader","loader_resolution","component."+i)
         m={k:unknown("not_extracted") for k in MODEL}
         m.update(architecture=known(arch,cfg),model_kind=known("dense_transformer",cfg),
@@ -302,7 +317,14 @@ def fixture(cc):
             max_position_embeddings=known(4096,cfg),sliding_window=na("disabled",cfg),
             qk_norm=known(role=="target",cfg),tie_word_embeddings=known(False,cfg))
         e={k:unknown("loader_fact_not_extracted") for k in EFFECTIVE_FIELDS}
-        e.update(activation_dtype=known("f16" if role=="target" else "bf16",loader),
+        for name in EFFECTIVE_GEOMETRY:
+            f=m[name]
+            if state(f)=="known":e[name]=known(f["value"],effective_cfg)
+            elif state(f)=="not_applicable":e[name]=na(f["reason"],effective_cfg)
+        # Illustrative override, not a claim about a real checkpoint.
+        if role=="target":e["max_position_embeddings"]=known(8192,effective_cfg)
+        e.update(local_attention_heads=known(32 if role=="target" else 8,loader),
+            local_kv_heads=known(8 if role=="target" else 2,loader),activation_dtype=known("f16" if role=="target" else "bf16",loader),
             weight_formats=known(["dense.f16","gguf.q4_k"] if role=="target" else ["dense.bf16"],loader),
             tensor_parallel_size=known(1,loader),max_model_len=known(2048,loader))
         raw["components"].append(dict(id=i,role=role,metadata_evidence=metadata,model=m,effective=e))
@@ -324,6 +346,8 @@ def self_test():
         require(normalize(normalized)==normalized,"normalization not idempotent")
         require(normalized["components"][1]["model"]["head_dim"]["value"]==128,"explicit head dimension lost")
         require(normalized["components"][1]["model"]["hidden_size"]["value"]==2560,"fixture target geometry drift")
+        require(value(normalized["components"][1]["model"]["max_position_embeddings"])==4096 and
+            value(normalized["components"][1]["effective"]["max_position_embeddings"])==8192,"effective override lost")
         reordered=copy.deepcopy(raw)
         for k in ("evidence","components","requests"):reordered[k].reverse()
         reordered["components"][0]["effective"]["weight_formats"]["value"].reverse()
@@ -336,10 +360,13 @@ def self_test():
         # are dense: ISQ and mixed-format loading remain independent facts.
         changed=copy.deepcopy(raw)
         changed["components"][0]["effective"]["weight_formats"]=unknown("not_loaded")
+        changed["components"][0]["effective"]["head_dim"]=unknown("effective_geometry_not_loaded")
         nd=partial_descriptor(changed,"a"*64,cc)
         target=next(c for c in nd["components"] if c["role"]=="target")
         require(target["facts"]["effective"]["weight_formats"]["state"]=="unknown"
             and "effective.weight_formats:not_loaded" in target["unresolved"],"unknown weight formats inferred")
+        require(state(target["facts"]["effective"]["head_dim"])=="unknown" and
+            "effective.head_dim:effective_geometry_not_loaded" in target["unresolved"],"declared geometry substituted for effective geometry")
         def reject(fn,reason):
             nonlocal negatives
             try:fn()
@@ -353,6 +380,8 @@ def self_test():
         mutate(lambda x:x["components"][0]["model"].update(kv_heads=known(7,"target.config")),"head grouping")
         mutate(lambda x:x["components"][0]["model"].update(head_dim=na("absent","target.config")),"geometry marked")
         mutate(lambda x:x["components"][0]["effective"].update(activation_dtype=known("f16","target.config")),"evidence kind")
+        mutate(lambda x:x["components"][0]["effective"].update(head_dim=known(128,"target.config")),"evidence kind")
+        mutate(lambda x:x["components"][0]["effective"].update(local_kv_heads=known(3,"target.loader")),"local attention head grouping")
         mutate(lambda x:x["components"][0]["effective"].update(weight_formats=known(["dense.f16","dense.f16"],"target.loader")),"fact value")
         mutate(lambda x:x["components"][0]["effective"].update(weight_formats=known(["dense.f16"],"missing")),"unknown evidence")
         mutate(lambda x:x["components"][0]["effective"].update(kv_cache_dtype=known("f16","target.loader"),
