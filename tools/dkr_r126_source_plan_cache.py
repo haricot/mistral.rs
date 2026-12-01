@@ -70,6 +70,14 @@ def trace_worker(root,scratch,worker):
         p=getattr(mod,"__file__",None)
         if p:record(p)
     record(worker)
+    # The cache module was imported from tools before the hook. Do not retain
+    # a pre-hook FileFinder directory snapshot for a later producer import.
+    for entry in tuple(sys.path_importer_cache):
+        try:
+            if inside(Path(os.path.abspath(entry)),root):
+                sys.path_importer_cache.pop(entry,None)
+        except (TypeError,ValueError):
+            unsafe.append("unknown importer cache path")
     def hook(event,args):
         if event=="open":
             value,mode,flags=args
