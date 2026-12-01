@@ -2,8 +2,11 @@
 """D.3B.5: recurrent/state-space and LoRA adapter review; no runtime rules."""
 import argparse
 import itertools
+import importlib.util
 import json
 import re
+import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 import dkr_r126_s9c3a2a_audit as inventory
@@ -92,11 +95,14 @@ def contracts(cc):
         add(envelopes,"gdn-preparation","gdn.gating","dkr_gdn_gating_"+dt)
     for v in ("warp","rows4"):
         add(envelopes,"gdn-preparation","gdn.fp8."+v,"dkr_gdn_fp8_"+v)
-    variants=("k64","k128","fallback","vm4","vm32")
-    if cc>=80:
-        variants+=("cooperative","pipelined")
-    for dt,sd,v in itertools.product(HALF,DT,variants):
-        add(envelopes,"gdn-decode","gdn.decode."+v,"dkr_gdn_decode_"+dt+"_"+sd+"_"+v)
+    for dt,sd in itertools.product(HALF,DT):
+        variants=("k64","k128","fallback")
+        if cc>=80:
+            variants+=("cooperative","pipelined")
+            if dt=="bf16":
+                variants+=("vm4","vm32")
+        for v in variants:
+            add(envelopes,"gdn-decode","gdn.decode."+v,"dkr_gdn_decode_"+dt+"_"+sd+"_"+v)
     for dt,sd,mode in itertools.product(HALF,DT,("commit","apply")):
         suffix=dt+"_"+sd
         add(envelopes,"gdn-transaction","gdn.tx."+mode+"."+suffix,"dkr_gdn_tx_"+mode+"_"+suffix)
@@ -132,7 +138,7 @@ def contracts(cc):
     counts={f:len(v) for f,v in {**exact,**envelopes}.items()}
     require(counts=={"dense-lora":4,"routed-metadata":6,"routed-simt":9,"routed-wmma":2 if cc==80 else 0,
         "dflash-context":9,"hyper-connection":23,"gdn-recurrence":55 if cc==80 else 49,
-        "gdn-preparation":14,"gdn-decode":42 if cc==80 else 30,"gdn-transaction":15,
+        "gdn-preparation":14,"gdn-decode":36 if cc==80 else 18,"gdn-transaction":15,
         "gdn-checkpoint":22,"gdn-speculative":59 if cc==80 else 54,"ssm":4,"dynamic-conv":6,"lfm3-conv":15},
         "independent contract cardinality drift")
     return exact,envelopes
@@ -147,6 +153,49 @@ def reconcile(families,cc):
                 " missing="+str(sorted(expected-actual))+" extra="+str(sorted(actual-expected)))
             reviews[f]=dict(kind=kind,profiles=sorted(expected),excluded=not expected)
     return reviews
+
+def plan_worker(script,family,cc):
+    """Run only plan functions, in a child with the inventory native-execution guard."""
+    sys.dont_write_bytecode=True
+    sys.addaudithook(inventory.no_native)
+    sys.path.insert(0,str(script.parent))
+    spec=importlib.util.spec_from_file_location("dkr_b5_plan",script)
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if family=="routed-wmma" and cc==61:
+        require(mod.images(cc)==[] and mod.plan(cc)==[],"WMMA producer admitted on SM61")
+        images={}
+    else:
+        images=inventory.plan_images(mod,family,cc)
+        require(images and all(isinstance(rows,list) and rows for rows in images.values()),
+                "empty source plan: "+family)
+    print(json.dumps([row for rows in images.values() for row in rows]))
+
+def preflight(root):
+    """Check all independent contracts against actual producer plans before cumulative audits."""
+    reports={}
+    for cc in (61,80):
+        exact,env=contracts(cc)
+        families={}
+        for family in sorted(set(exact)|set(env)):
+            script=root/"kernel-packages/cuda"/family/"build.py"
+            require(script.is_file(),"missing source planner: "+family)
+            run=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
+                "--plan-worker",str(script),family,str(cc)],cwd=root,capture_output=True,text=True,timeout=60)
+            require(run.returncode==0,family+f" SM{cc} source plan failed: "+run.stderr[-4000:])
+            rows=json.loads(run.stdout)
+            require(isinstance(rows,list),"malformed source plan: "+family)
+            actual=set()
+            for row in rows:
+                o,i,c=inventory.identity(row)
+                require(c==cc and (o,i) not in actual,"duplicate or wrong target in source plan: "+family)
+                actual.add((o,i))
+            families[family]=actual
+        reconcile(families,cc)
+        local_relations(cc,{o for rows in families.values() for o,i in rows})
+        reports[str(cc)]=families
+        print(f"DKR_R126_S9C3A2D3B5_PREFLIGHT=PASS cc={cc} families={len(families)} profiles={sum(map(len,families.values()))} gdn_decode={len(families['gdn-decode'])} compilation=false",flush=True)
+    return reports
 
 def local_relations(cc,available):
     # Ordered stages or alternatives only, not unconditional ProfileDependency.
@@ -201,6 +250,7 @@ def audit(root,explicit=None):
     for path,digest in REVIEW.items():
         actual=census.blob((root/path).read_bytes())
         require(actual==digest,"reviewed source changed: "+path+" expected="+digest+" actual="+actual)
+    preflight_plans=preflight(root)
     prior=previous.audit(root,explicit)
     plans=inventory.audit(root)
     require(all(r["source_head"]==head and all(r[k]==v for k,v in snap.items()) for r in (prior,plans)),"provenance mismatch")
@@ -215,6 +265,8 @@ def audit(root,explicit=None):
                 seen.add((o,i))
                 families[rec["family"]].add((o,i))
         reviews=reconcile(families,int(cc))
+        require(all(families.get(f,set())==rows for f,rows in preflight_plans[cc].items()),
+                "source preflight and cumulative inventory disagree")
         relations=local_relations(int(cc),{o for rows in families.values() for o,i in rows})
         ledger=extend(prior["targets"][cc]["families"],families,reviews)
         totals={k:sum(r[k] for r in ledger) for k in ("exact_profiles","conservative_profiles","residual_profiles")}
@@ -228,10 +280,10 @@ def audit(root,explicit=None):
             print(f"DKR_R126_S9C3A2D3B5_RESIDUAL cc={cc} family={r['family']} profiles={r['profiles']}",flush=True)
     require(head==inventory.git(root,"rev-parse","HEAD") and snap==inventory.source_snapshot(root),"source changed during audit")
     return dict(schema="dkr.r126.s9c3a2d3b5.source.v1",source_head=head,**snap,candle_pin=prior["candle_pin"],
-        reviewed_sources=REVIEW,targets=reports,coverage="partial",compilation=False,dependency_rules_emitted=False,
+        reviewed_sources=REVIEW,source_plan_preflight=True,targets=reports,coverage="partial",compilation=False,dependency_rules_emitted=False,
         native_verified=False,consumer_reachability_proven=False,real_model_coverage_proven=False,full_closure=False)
 
-def self_test():
+def self_test(root=ROOT):
     negative=0
     def reject(fn):
         nonlocal negative
@@ -257,6 +309,10 @@ def self_test():
         reject(lambda:reconcile({**fixture,family:set() if cc==80 else contracts(80)[0][family]},cc))
         f="gdn-decode";o,i=min(fixture[f])
         reject(lambda:reconcile({**fixture,f:(fixture[f]-{(o,i)})|{(o,i+".invalid")}},cc))
+        # Even with a valid operation name, the WM-like value-major decode
+        # specialization must not be admitted for F16 or Pascal BF16.
+        illegal=("gdn.decode.vm4.v1",f"cuda.dkr_gdn_decode_{'bf16' if cc==61 else 'f16'}_f32_vm4.v1")
+        reject(lambda:reconcile({**fixture,f:fixture[f]|{illegal}},cc))
         reject(lambda:extend(ledger,fixture,reviewed))
         reject(lambda:local_relations(cc,{o for rows in fixture.values() for o,i in rows if o!="quant.routed_metadata.scatter.u32.v1"}))
         other=("unreviewed.op.v1","cuda.unreviewed.v1")
@@ -264,16 +320,20 @@ def self_test():
                   residual_profiles=1,residual_identities=[other])
         kept=extend(old+[rest],{**fixture,"unreviewed":{other}},reviewed)
         require(kept[-1]["residual_identities"]==[other],"unreviewed identity promoted")
-    print(f"DKR_R126_S9C3A2D3B5_SELF_TEST=PASS targets=2 reviewed_families=15 negative_cases={negative}")
+    preflight(root)
+    print(f"DKR_R126_S9C3A2D3B5_SELF_TEST=PASS targets=2 reviewed_families=15 negative_cases={negative} source_plans=true")
 
 def main():
+    if len(sys.argv)>1 and sys.argv[1]=="--plan-worker":
+        _,_,script,family,cc=sys.argv
+        plan_worker(Path(script),family,int(cc));return
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test",action="store_true")
     p.add_argument("--source-root",type=Path,default=ROOT)
     p.add_argument("--candle-root",type=Path)
     p.add_argument("--json-out",type=Path)
     a=p.parse_args()
-    if a.self_test:self_test();return
+    if a.self_test:self_test(a.source_root.resolve());return
     r=audit(a.source_root.resolve(),a.candle_root)
     if a.json_out:
         a.json_out.parent.mkdir(parents=True,exist_ok=True)
