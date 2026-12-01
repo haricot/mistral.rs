@@ -57,15 +57,16 @@ def ssm_operation(state):
     items=next(i for i in (1,2,4,8) if state<=32*i)
     return f"state_space.ssm_scan_f32.cf{items}.v1"
 
-def tensor_link(index,a,b,name,dtype,representation):
-    def get(key,access):
-        args=[x for x in index[key]["arguments"] if x["name"]==name]
-        require(len(args)==1,"missing linked tensor: "+name)
-        x=args[0]
-        require(x["kind"]=="tensor" and x["dtype"]==dtype and x["rank"]==1 and
-            x["access"] in access and x.get("representation")==representation,"linked tensor ABI mismatch: "+name)
-    get(a,("write","read_write"))
-    get(b,("read","read_write"))
+def tensor_argument(index,key,name,dtype,access,representation=None):
+    args=[x for x in index[key]["arguments"] if x["name"]==name]
+    require(len(args)==1,"missing linked tensor: "+name)
+    x=args[0]
+    require(x["kind"]=="tensor" and x["dtype"]==dtype and x["rank"]==1 and
+        x["access"] in access and x.get("representation")==representation,"linked tensor ABI mismatch: "+name)
+
+def tensor_link(index,a,b,name,dtype,representation,destination=None):
+    tensor_argument(index,a,name,dtype,("write","read_write"),representation)
+    tensor_argument(index,b,destination or name,dtype,("read","read_write"),representation)
 
 def family_contracts(index,cc,evidence,specs):
     e,c=recurrent.contracts(cc)
@@ -139,10 +140,18 @@ def construct(index,cc,evidence,specs):
         tensor_link(index,one(a),one(b),name,"u32","routed_lora_"+name+".v1")
         edge(a,b)
     for dt in residual.NZ:
-        edge(f"tensor.nonzero.count.{dt}.v1","tensor.nonzero.prefix.v1")
+        a,b=f"tensor.nonzero.count.{dt}.v1","tensor.nonzero.prefix.v1"
+        emit=f"tensor.nonzero.emit.{dt}.v1"
+        tensor_link(index,one(a),one(b),"counts","u32",None,destination="offsets")
+        tensor_link(index,one(b),one(emit),"offsets","u32",None)
+        tensor_argument(index,one(b),"total","u32",("write",))
+        edge(a,b)
     if cc>=80:
         for mode,end in (("native","advance"),("fp8","advance"),("flush","clear")):
-            edge(f"gdn.spec.deferred.{mode}.v1",f"gdn.spec.deferred.{end}.v1")
+            a,b=(f"gdn.spec.deferred.{x}.v1" for x in (mode,end))
+            tensor_argument(index,one(a),"cursor","u32",("read",))
+            tensor_argument(index,one(b),"cursor","u32",("read_write",))
+            edge(a,b)
     require(len(edges)==COUNTS[cc][2],"mandatory edge count")
     rules=[dict(owner=closure.identity(k,cc),requires=selectors({v}),choices=[]) for k,v in sorted(edges.items())]
     cases=[]
@@ -168,7 +177,7 @@ def construct(index,cc,evidence,specs):
     for dt in HALF:
         a,b=q("dense_lora","shrink."+dt),q("dense_lora","expand_add."+dt)
         add("dense_lora",dict(dtype=dt,active_rows="nonempty"),[a,b],roots=keys(a))
-    add("dense_lora",dict(active_rows="empty"),[],kind="no_cuda_launch")
+    add("dense_lora",dict(active_rows="empty"),[],kind="no_dkr_profile_required")
     add("routed_metadata",dict(mode="build"),meta,roots=keys(meta[0]))
     for dt in DT:
         direct=q("routed_simt","direct."+dt)
@@ -205,7 +214,7 @@ def construct(index,cc,evidence,specs):
         add("ssm_scan",dict(d_state=state),[ssm_operation(state)],kind="geometry_alternative")
     add("weighted_reduce",dict(weights_dtype="f32",dimensions="nonempty"),["moe.weighted_reduce.v1"],
         kind="conservative_dtype_pair_envelope")
-    add("weighted_reduce",dict(weights_dtype="f32",dimensions="empty"),[],kind="no_cuda_launch")
+    add("weighted_reduce",dict(weights_dtype="f32",dimensions="empty"),[],kind="no_dkr_profile_required")
     for row in sampling_cases:
         ks=closure.keys_from_requirements(row["requirements"])
         # B.1 producer evidence provides sets; ranked top-k is a conservative
@@ -327,6 +336,19 @@ def target_report(t,cc,limit,prior,specs):
         new_profile_dependencies=new_dependencies,gguf_unconditional_profile_dependencies=prior["gguf_unconditional_profile_dependencies"],
         flashinfer_profile_dependencies=prior["flashinfer_profile_dependencies"],
         negative_cases=negative,route_union_profiles=len(union),
+        # Boundary examples above are witnesses. These domains describe the
+        # reviewed selector decisions only, after adapter input validation.
+        route_fact_contracts=dict(
+            nonzero=dict(capture_supported=False,empty_input="no_dkr_profile_required",
+                emit_condition="count*rank > 0",count_available="after_host_scalar_dtoh",
+                unknown_emit_policy="union_of_possible_outcomes"),
+            softmax_sinks=dict(column_tiers=[dict(min_columns=a,max_columns=b,operation=softmax_operation(a))
+                for a,b in ((1,64),(65,128),(129,256),(257,512),(513,None))],
+                dtype_envelope=True),
+            ssm_scan=dict(state_tiers=[dict(min_state=a,max_state=b,operation=ssm_operation(a))
+                for a,b in ((1,32),(33,64),(65,128),(129,256))],dtype="f32"),
+            routed_lora=dict(metadata_ready_required_for_grouped=True,
+                wmma_admitted_dtypes=list(HALF) if cc==80 else [],fallback_is_alternative=True)),
         source_adapter_local_closure=True,route_facts_require_model_extraction=True,
         global_consumer_reachability_proven=False,real_model_coverage_proven=False)
 
