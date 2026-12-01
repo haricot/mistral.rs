@@ -7,6 +7,9 @@ No Cargo, compiler, cache inspection or GPU calls.
 """
 import argparse
 from collections import defaultdict, Counter
+from contextlib import contextmanager
+import copy
+import time
 import hashlib
 import json
 from pathlib import Path
@@ -356,7 +359,46 @@ mod open;
         else: raise AssertionError("invalid paged producer fence accepted")
     print(f"DKR_R126_S9C3A_SELF_TEST=PASS negative_cases={failures+3} macro_inventory=true aliases=true cfg_unknown_conservative=true")
 
+# The many cumulative S9C.3A.1 audits request this identical source
+# inventory. Reuse only within an explicitly scoped call tree, never disk.
+_FFI_SESSION=None
+
+@contextmanager
+def audit_session():
+    global _FFI_SESSION
+    require(_FFI_SESSION is None,"nested FFI audit session")
+    session=dict(entries={},stats=dict(hits=0,misses=0,seconds=0.0))
+    _FFI_SESSION=session
+    try:yield session["stats"]
+    finally:_FFI_SESSION=None
+
 def audit(root):
+    if _FFI_SESSION is None:return _audit_uncached(root)
+    from dkr_r126_s9c3a2a_audit import source_snapshot
+    root=Path(root).resolve()
+    # The original FFI audit checks untracked source as well as tracked
+    # source. Keep that input in the session fingerprint on every hit.
+    def stamp():
+        return (git(root,"rev-parse","HEAD"),source_snapshot(root),
+                git(root,"ls-files","--others","--exclude-standard","-z"))
+    state=stamp()
+    entries=_FFI_SESSION["entries"]
+    stats=_FFI_SESSION["stats"]
+    if root in entries:
+        previous_state,report=entries[root]
+        require(previous_state==state,"FFI source changed within audit session")
+        stats["hits"]+=1
+        return copy.deepcopy(report)
+    start=time.perf_counter()
+    report=_audit_uncached(root)
+    require(stamp()==state,"FFI source changed during audit")
+    require(report["source_head"]==state[0].decode().strip(),"FFI source provenance")
+    entries[root]=(state,copy.deepcopy(report))
+    stats["misses"]+=1
+    stats["seconds"]+=time.perf_counter()-start
+    return report
+
+def _audit_uncached(root):
     head=git(root,"rev-parse","HEAD").decode().strip()
     tracked=sorted(x.decode() for x in git(root,"ls-files","-z").split(b"\0") if x)
     ws=tomllib.loads((root/"Cargo.toml").read_text())
