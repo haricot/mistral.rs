@@ -352,7 +352,7 @@ def target_report(t,cc,limit,prior,specs):
         source_adapter_local_closure=True,route_facts_require_model_extraction=True,
         global_consumer_reachability_proven=False,real_model_coverage_proven=False)
 
-def run(root,explicit,self_test=False):
+def run(root,explicit,self_test=False,include_profile_index=False):
     started=time.perf_counter()
     pins,specs=validate_pins(root)
     snap=inventory.source_snapshot(root)
@@ -377,6 +377,11 @@ def run(root,explicit,self_test=False):
         require(n==15,"prior GGUF gate")
         limit=inventory.limits(root)["logical"]
         reports={cc:target_report(t,int(cc),limit,gguf_reports[cc],specs) for cc,t in sorted(targets.items())}
+        if include_profile_index:
+            for cc,t in targets.items():
+                # Opt-in offline model extraction consumes the very same
+                # index that produced the graph; no second inventory pass.
+                reports[cc]["profiles"]=t["profiles"]
         require(stats["misses"]==1 and (self_test or stats["hits"]==6),"inventory session reuse gate")
         cache=dict(stats)
     require(head==inventory.git(root,"rev-parse","HEAD") and snap==inventory.source_snapshot(root),"source changed during audit")
