@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -282,7 +283,13 @@ def _audit_uncached(root):
     head=git(root,"rev-parse","HEAD")
     snapshot=source_snapshot(root)
     print(f"DKR_R126_S9C3A2A_WORKTREE=PASS cargo_lock_dirty={str(snapshot['cargo_lock_dirty']).lower()} cargo_lock_sha256={snapshot['cargo_lock_sha256']}",flush=True)
-    prior=previous(root)
+    from dkr_r126_s9c3a_audit import audit_session as ffi_session
+    from dkr_r126_source_plan_cache import PlanCache, run_worker
+    started=time.perf_counter()
+    with ffi_session() as ffi_stats:
+        prior=previous(root)
+    prior_seconds=time.perf_counter()-started
+    print(f"DKR_R126_SOURCE_FFI_PROFILE hits={ffi_stats['hits']} misses={ffi_stats['misses']} ffi_seconds={ffi_stats['seconds']:.3f} prior_seconds={prior_seconds:.3f}",flush=True)
     require(prior["source_head"]==head and prior["custom_remaining"]==0 and prior["vendor_pending_link"]==2,"previous source gate")
     lim=limits(root)
     packages=registry((root/BUILDER).read_text())
@@ -290,6 +297,12 @@ def _audit_uncached(root):
     tracked=git(root,"ls-files","kernel-packages/cuda").splitlines()
     stampers={Path(p).parent.name for p in tracked if p.endswith("/build.py") and len(Path(p).parts)==4}
     require(registered<=stampers,"registered packager missing from tracked files")
+    common=[p for p in tracked if len(Path(p).parts)==3]
+    cache=PlanCache(root,Path(__file__).resolve(),lim,
+        enabled=os.environ.get("DKR_SOURCE_PLAN_CACHE","on")!="off",
+        path=os.environ.get("DKR_SOURCE_PLAN_CACHE_DIR") or None,
+        shared=[BUILDER,RUNTIME,SCOPE,*common])
+    consolidation_seconds=0.0
     reports={}
     for cc in (61,80):
         records=[]
@@ -304,11 +317,8 @@ def _audit_uncached(root):
                 if (name in SM61_ONLY and cc!=61) or (name in SM80_MIN and cc<80):
                     row.update(status="excluded_by_builder_architecture_gate",logical=0,physical=0)
                 else:
-                    output=Path(temp)/(name+".json")
-                    run=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
-                        "--worker",str(script),name,str(cc),str(output)],cwd=root,capture_output=True,text=True,timeout=180)
-                    require(run.returncode==0,name+f" sm{cc}: "+run.stderr[-4000:])
-                    rows=json.loads(output.read_text())
+                    rows=cache.run(name,cc,source,fast_math=="true",
+                        lambda:run_worker(root,Path(__file__).resolve(),script,name,cc))
                     for item in rows:
                         item["family"]=name
                     records.extend(rows)
@@ -316,13 +326,18 @@ def _audit_uncached(root):
                         physical=len(rows),compile_inputs=len({i["image"] for i in rows}),
                         mode=rows[0]["mode"])
                 families.append(row)
+        t=time.perf_counter()
         result=consolidation(records,cc,lim)
+        consolidation_seconds+=time.perf_counter()-t
         result.update(families=families,inventory=records)
         reports[str(cc)]=result
         print(f"DKR_R126_S9C3A2A_TARGET cc={cc} logical={result['logical_profiles']} physical={result['physical_manifests']} proposed_physical={result['proposed_physical_manifests']} savings={result['physical_savings']}")
+    profile=cache.summary(verify=os.environ.get("DKR_SOURCE_PLAN_CACHE_VERIFY","0")=="1")
+    profile.update(prior_seconds=prior_seconds,ffi_session=dict(ffi_stats),consolidation_seconds=consolidation_seconds)
+    print(f"DKR_R126_SOURCE_INVENTORY_PROFILE prior_seconds={prior_seconds:.3f} plan_seconds={profile['plan_seconds']:.3f} consolidation_seconds={consolidation_seconds:.3f}",flush=True)
     require(head==git(root,"rev-parse","HEAD") and snapshot==source_snapshot(root),"source or Cargo.lock changed during inventory")
     return dict(schema=SCHEMA,source_head=head,status="REGISTERED_SOURCE_INVENTORY_COMPLETE",
-        **snapshot,limits=lim,registered_families=len(packages),unregistered_tracked_stampers=sorted(stampers-registered),
+        **snapshot,limits=lim,source_plan_cache=profile,registered_families=len(packages),unregistered_tracked_stampers=sorted(stampers-registered),
         prior_projection=dict(logical=prior["projected_master_logical"],physical_upper=prior["projected_master_physical_upper"]),
         residual_source=dict(custom_remaining=prior["custom_remaining"],vendor_pending_link=prior["vendor_pending_link"],
             review_remaining=prior["review_remaining"],symbols=["cudaProfilerStart","cudaProfilerStop"],
@@ -374,6 +389,16 @@ def self_test():
     print("DKR_R126_S9C3A2A_SELF_TEST=PASS negative_cases=5 worktree_lock_only=true")
 
 def main():
+    if len(sys.argv)>1 and sys.argv[1]=="--worker-observed":
+        _,_,script,name,cc,out,trace,root,scratch=sys.argv
+        # -P/-S isolate the interpreter; restore only the explicitly known
+        # repository tools path, as in the original direct worker invocation.
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        from dkr_r126_source_plan_cache import trace_worker
+        finish=trace_worker(root,scratch,Path(__file__).resolve())
+        worker(Path(script),name,int(cc),Path(out))
+        finish(trace)
+        return
     if len(sys.argv)>1 and sys.argv[1]=="--worker":
         _,_,script,name,cc,out=sys.argv
         worker(Path(script),name,int(cc),Path(out))
@@ -382,7 +407,13 @@ def main():
     p.add_argument("--self-test",action="store_true")
     p.add_argument("--source-root",type=Path,default=Path.cwd())
     p.add_argument("--json-out",type=Path)
+    p.add_argument("--no-cache",action="store_true",help="skip persistent cache reads and writes")
+    p.add_argument("--cache-dir",type=Path)
+    p.add_argument("--verify-warm",action="store_true")
     a=p.parse_args()
+    if a.no_cache:os.environ["DKR_SOURCE_PLAN_CACHE"]="off"
+    if a.cache_dir:os.environ["DKR_SOURCE_PLAN_CACHE_DIR"]=str(a.cache_dir.resolve())
+    if a.verify_warm:os.environ["DKR_SOURCE_PLAN_CACHE_VERIFY"]="1"
     if a.self_test:
         self_test()
         return
