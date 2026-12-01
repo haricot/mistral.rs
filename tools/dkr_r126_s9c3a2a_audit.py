@@ -257,6 +257,8 @@ class InventorySession:
         require(git(root,"rev-parse","HEAD")==head and source_snapshot(root)==snapshot,
                 "source changed during inventory session")
         self.entries[root]=(fingerprint,copy.deepcopy(report))
+        if "source_plan_cache" in report:
+            self.stats["source_plan_cache"]=copy.deepcopy(report["source_plan_cache"])
         self.stats["misses"]+=1
         self.stats["inventory_seconds"]+=time.perf_counter()-start
         print(f"DKR_R126_S9C3A2A_CACHE=MISS head={head[:12]} misses={self.stats['misses']} inventory_seconds={self.stats['inventory_seconds']:.3f} scope=process_session",flush=True)
@@ -302,6 +304,18 @@ def _audit_uncached(root):
         enabled=os.environ.get("DKR_SOURCE_PLAN_CACHE","on")!="off",
         path=os.environ.get("DKR_SOURCE_PLAN_CACHE_DIR") or None,
         shared=[BUILDER,RUNTIME,SCOPE,*common])
+    def guarded_plan(script,name,cc):
+        try:return run_worker(root,Path(__file__).resolve(),script,name,cc)
+        except ValueError as exc:
+            # Preserve the previous guarded execution semantics for any
+            # producer that needs a non-isolated Python environment.
+            print(f"DKR_R126_PLAN_CACHE_ISOLATION_FALLBACK cc={cc} family={name} reason={exc}",flush=True)
+            with tempfile.TemporaryDirectory(prefix="dkr-plan-fallback-") as tmp:
+                output=Path(tmp)/"rows.json"
+                run=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),
+                    "--worker",str(script),name,str(cc),str(output)],cwd=root,capture_output=True,text=True,timeout=180)
+                require(run.returncode==0,name+f" sm{cc}: "+run.stderr[-4000:])
+                return json.loads(output.read_text()),dict(files=[],dirs=[],unsafe=["isolated worker fallback"])
     consolidation_seconds=0.0
     reports={}
     for cc in (61,80):
@@ -318,7 +332,7 @@ def _audit_uncached(root):
                     row.update(status="excluded_by_builder_architecture_gate",logical=0,physical=0)
                 else:
                     rows=cache.run(name,cc,source,fast_math=="true",
-                        lambda:run_worker(root,Path(__file__).resolve(),script,name,cc))
+                        lambda:guarded_plan(script,name,cc))
                     for item in rows:
                         item["family"]=name
                     records.extend(rows)
