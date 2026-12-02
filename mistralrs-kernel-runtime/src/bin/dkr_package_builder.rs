@@ -13,34 +13,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use mistralrs_kernel_runtime::universal::VerifiedKernel;
 
-const MATH_RECEIPT: &str = "dkr-math-policy.json";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-struct MathPolicy {
-    fast_math: bool,
-    fmad: bool,
-    ftz: bool,
-    prec_div: bool,
-    prec_sqrt: bool,
-}
-
-impl MathPolicy {
-    fn new(fast_math: bool) -> Self {
-        Self { fast_math, fmad: true, ftz: fast_math, prec_div: !fast_math, prec_sqrt: !fast_math }
-    }
-
-    fn flags(self) -> Vec<String> {
-        let mut flags = Vec::new();
-        if self.fast_math { flags.push("--use_fast_math".into()); }
-        flags.extend([
-            format!("--fmad={}", self.fmad),
-            format!("--ftz={}", self.ftz),
-            format!("--prec-div={}", self.prec_div),
-            format!("--prec-sqrt={}", self.prec_sqrt),
-        ]);
-        flags
-    }
-}
+use mistralrs_kernel_runtime::math_policy::{MathPolicy, FILENAME as MATH_RECEIPT};
 
 struct Package {
     name: &'static str,
