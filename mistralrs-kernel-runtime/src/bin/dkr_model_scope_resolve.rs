@@ -398,8 +398,97 @@ fn source_preview(index_report: &Value, graph_report: &Value, projection: &Value
     Ok(())
 }
 
+// Explicit diagnostic catalogue policy, not a deployment descriptor.
+// Retain every selectable profile except paged FlashInfer decode, which
+// is outside the first contiguous-cache test. Close all recorded conditional
+// dependencies conservatively; do not infer model coverage from this set.
+fn contiguous_qualification_selection(index:&Value, graph:&Value, projection:&Value,
+                                      out:&Path) -> Result<()> {
+    let cc=61;
+    source_preview(index,graph,projection,cc,false,None)?;
+    let i=&index["targets"]["61"];
+    let g=&graph["targets"]["61"]["graph"];
+    let mut rows=BTreeMap::new();
+    let mut master=Vec::new();
+    let mut allowed=IdentitySet::new();
+    let mut grouped:BTreeMap<String,Vec<String>>=BTreeMap::new();
+    let mut excluded=0usize;
+    for row in array(i,"profiles")? {
+        let id=identity(row)?;
+        ensure!(rows.insert(id.clone(),row).is_none(),"duplicate source identity");
+        master.push(serde_json::from_value::<ProfileMetadata>(row.clone())?);
+        match string(row,"classification")? {
+            "producer_only" => { excluded+=1; continue; }
+            "exact_identity" | "conservative_envelope" => {}
+            _ => anyhow::bail!("unknown profile classification"),
+        }
+        if string(row,"family")?=="flashinfer-decode" { excluded+=1; continue; }
+        grouped.entry(id.operation.clone()).or_default().push(id.implementation_id.clone());
+        allowed.insert(id);
+    }
+    ensure!(allowed.len()+excluded==4542 && allowed.len()<=MAX_CATALOG_PROFILES,
+        "contiguous qualification exceeds budget or index drift");
+    let mut deps=Vec::new();
+    for rule in array(g,"rules")? {
+        let owner=identity(&rule["owner"])?;
+        if !allowed.contains(&owner) { continue; }
+        let mut selectors=array(rule,"requires")?.clone();
+        for choice in array(rule,"choices")? {
+            let cases=choice["cases"].as_object().context("missing conditional cases")?;
+            let fact=string(choice,"fact")?;
+            let domains=g["fact_domains"][fact].as_array().context("missing fact domain")?;
+            ensure!(cases.len()==domains.len(),"incomplete conditional cases");
+            for val in domains {
+                let name=val.as_str().context("invalid fact value")?;
+                let branch=cases.get(name).and_then(Value::as_array).context("missing conditional branch")?;
+                selectors.extend(branch.iter().cloned());
+            }
+        }
+        if !selectors.is_empty() {
+            let requires=project_selectors(&rows,cc,&selectors)?;
+            ensure!(requirement_ids(&requires,cc)?.is_subset(&allowed),
+                "contiguous qualification excludes required dependency of {}",owner.implementation_id);
+            deps.push(ProfileDependency { profile:owner,requires });
+        }
+    }
+    let descriptor=ModelCapabilityDescriptor {
+        schema:CAPABILITY_SCHEMA.into(),model:"contiguous-qualification-only".into(),
+        device_cc:cc,catalog_revision:string(i,"profile_index_sha256")?.into(),
+        components:vec![CapabilityComponent { id:"target".into(),role:"target".into(),
+            metadata_sha256:string(i,"profile_index_sha256")?.into(),
+            facts:BTreeMap::new(),requirements:grouped.into_iter().map(|(operation,ids)|
+                OperationRequirement { operation,implementations:Some(ids) }).collect(),
+            unresolved:vec!["effective_model_coverage_unproven".into()] }],
+        request_modes:vec!["contiguous_qualification".into()],request_requirements:vec![],
+        unresolved:vec!["qualification_only".into()],coverage:Coverage::Partial,
+    };
+    let plan=resolve_model_scope(&descriptor,&master,&deps)?;
+    ensure!(plan.selection.profiles.iter().cloned().collect::<IdentitySet>()==allowed,
+        "Rust dependency union differs from explicit qualification policy");
+    ensure!(plan.materialization_selection().is_err(),"partial deployment guard changed");
+    // This is the independent explicit test allowlist accepted by the existing
+    // offline materializer, never the materialization of a partial descriptor.
+    let spec=mistralrs_kernel_runtime::model_scope::ModelSelection {
+        schema:plan.selection.schema.clone(), model:"contiguous-qualification-only".into(),
+        device_cc:cc,profiles:allowed.into_iter().collect(),
+    };
+    let mut file=OpenOptions::new().write(true).create_new(true).open(out)?;
+    serde_json::to_writer_pretty(&mut file,&spec)?;
+    file.write_all(b"\n")?;
+    println!("DKR_R126_S3B1_SELECTION=COMPLETE cc=61 profiles={} excluded={} reviewed_dependency_union=true qualification_only=true model_coverage=UNPROVEN deployable=false",
+        spec.profiles.len(),excluded);
+    Ok(())
+}
+
 fn main()->Result<()>{
     let mut args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|x| x == "--contiguous-qualification") {
+        ensure!(args.len()==5,"usage: dkr_model_scope_resolve --contiguous-qualification D4A_JSON D4B4_JSON D4C2_JSON SELECTION_OUT");
+        let index:Value=read_json(Path::new(&args[1]),256*1024*1024)?;
+        let graph:Value=read_json(Path::new(&args[2]),256*1024*1024)?;
+        let projection:Value=read_json(Path::new(&args[3]),32*1024*1024)?;
+        return contiguous_qualification_selection(&index,&graph,&projection,Path::new(&args[4]));
+    }
     let budget = args.first().is_some_and(|x| x == "--budget-preview");
     if budget || args.first().is_some_and(|x| x == "--source-preview") {
         ensure!(args.len()==5 || (budget && args.len()==6),
