@@ -505,14 +505,12 @@ template <typename T, int bits, int group_size, int TILE_M = 32,
 __device__ void
 afq_qmm_kernel(const T *__restrict__ x, const uint32_t *__restrict__ w_q,
                const T *__restrict__ scales, const T *__restrict__ biases,
-               T *__restrict__ y, int M, int N, int K) {
+               T *__restrict__ y, int M, int N, int K,
+               float (&x_tile)[TILE_M][TILE_K],
+               float (&w_tile)[TILE_N][TILE_K]) {
   constexpr int values_per_u32 = 32 / bits;
   const int packed_K = K * bits / 32;
   const int groups_per_row = K / group_size;
-
-  // Shared memory for tiles
-  __shared__ float x_tile[TILE_M][TILE_K];
-  __shared__ float w_tile[TILE_N][TILE_K];
 
   int bm = blockIdx.y * TILE_M;
   int bn = blockIdx.x * TILE_N;
@@ -765,24 +763,29 @@ extern "C" __global__ void dkr_afq_qmv_f32(const float *input,const uint32_t *we
 }
 
 extern "C" __global__ void dkr_afq_qmm_f32(const float *input,const uint32_t *weight,const float *scales,const float *biases,float *output,uint32_t m,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  // CTA-uniform dispatch: all nine specializations reuse one tile pair.
+  // Allocating inside each specialization multiplies static shared memory
+  // to 72 KiB, which cannot be assembled for Pascal (48 KiB limit).
+  __shared__ float x_tile[32][32];
+  __shared__ float w_tile[32][32];
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
   case 2: switch(group){
-    case 32: afq_qmm_kernel<float,2,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<float,2,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<float,2,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<float,2,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<float,2,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<float,2,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 4: switch(group){
-    case 32: afq_qmm_kernel<float,4,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<float,4,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<float,4,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<float,4,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<float,4,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<float,4,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 8: switch(group){
-    case 32: afq_qmm_kernel<float,8,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<float,8,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<float,8,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<float,8,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<float,8,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<float,8,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   default: return;
@@ -901,24 +904,29 @@ extern "C" __global__ void dkr_afq_qmv_f16(const __half *input,const uint32_t *w
 }
 
 extern "C" __global__ void dkr_afq_qmm_f16(const __half *input,const uint32_t *weight,const __half *scales,const __half *biases,__half *output,uint32_t m,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  // CTA-uniform dispatch: all nine specializations reuse one tile pair.
+  // Allocating inside each specialization multiplies static shared memory
+  // to 72 KiB, which cannot be assembled for Pascal (48 KiB limit).
+  __shared__ float x_tile[32][32];
+  __shared__ float w_tile[32][32];
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
   case 2: switch(group){
-    case 32: afq_qmm_kernel<__half,2,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__half,2,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__half,2,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__half,2,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__half,2,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__half,2,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 4: switch(group){
-    case 32: afq_qmm_kernel<__half,4,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__half,4,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__half,4,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__half,4,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__half,4,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__half,4,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 8: switch(group){
-    case 32: afq_qmm_kernel<__half,8,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__half,8,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__half,8,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__half,8,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__half,8,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__half,8,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   default: return;
@@ -1037,24 +1045,29 @@ extern "C" __global__ void dkr_afq_qmv_bf16(const __nv_bfloat16 *input,const uin
 }
 
 extern "C" __global__ void dkr_afq_qmm_bf16(const __nv_bfloat16 *input,const uint32_t *weight,const __nv_bfloat16 *scales,const __nv_bfloat16 *biases,__nv_bfloat16 *output,uint32_t m,uint32_t n,uint32_t k,uint32_t bits,uint32_t group){
+  // CTA-uniform dispatch: all nine specializations reuse one tile pair.
+  // Allocating inside each specialization multiplies static shared memory
+  // to 72 KiB, which cannot be assembled for Pascal (48 KiB limit).
+  __shared__ float x_tile[32][32];
+  __shared__ float w_tile[32][32];
   // All threads in a CTA select the same specialization; never branch per element.
   switch(bits){
   case 2: switch(group){
-    case 32: afq_qmm_kernel<__nv_bfloat16,2,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__nv_bfloat16,2,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__nv_bfloat16,2,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__nv_bfloat16,2,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__nv_bfloat16,2,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__nv_bfloat16,2,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 4: switch(group){
-    case 32: afq_qmm_kernel<__nv_bfloat16,4,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__nv_bfloat16,4,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__nv_bfloat16,4,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__nv_bfloat16,4,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__nv_bfloat16,4,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__nv_bfloat16,4,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   case 8: switch(group){
-    case 32: afq_qmm_kernel<__nv_bfloat16,8,32>(input,weight,scales,biases,output,m,n,k); return;
-    case 64: afq_qmm_kernel<__nv_bfloat16,8,64>(input,weight,scales,biases,output,m,n,k); return;
-    case 128: afq_qmm_kernel<__nv_bfloat16,8,128>(input,weight,scales,biases,output,m,n,k); return;
+    case 32: afq_qmm_kernel<__nv_bfloat16,8,32>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 64: afq_qmm_kernel<__nv_bfloat16,8,64>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
+    case 128: afq_qmm_kernel<__nv_bfloat16,8,128>(input,weight,scales,biases,output,m,n,k,x_tile,w_tile); return;
     default: return;
   }
   default: return;
