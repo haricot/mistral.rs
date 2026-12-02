@@ -89,7 +89,7 @@ fn main() -> Result<()> {
             format!("({hash:?}, include_str!({path:?}))"))
             .collect::<Vec<_>>().join(",\n");
         let cubin = cubin_images.iter().map(|(hash, path)|
-            format!("({hash:?}, &include_bytes!({path:?})[..])"))
+            format!("({hash:?}, include_bytes!({path:?}))"))
             .collect::<Vec<_>>().join(",\n");
         println!("cargo:warning=DKR_TYPED_EMBED_LAYOUT profiles={} unique_ptx={} unique_cubin={} metadata_bytes={}",
             rows.len(), ptx_images.len(), cubin_images.len(), fs::metadata(&metadata)?.len());
