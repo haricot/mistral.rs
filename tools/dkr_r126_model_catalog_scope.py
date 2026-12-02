@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
+import dkr_r126_math_policy as math_policy
 
 MAX_MANIFEST=256*1024
 MAX_IMAGE=32*1024*1024
@@ -166,6 +167,15 @@ def scope_receipt(grouped,manifests,cc):
                     ensure_ascii=False,separators=(",",":"),allow_nan=False).encode()
     return dict(schema=SCOPE_SCHEMA,device_cc=cc,scope_id=sha(data),profile_count=len(rows))
 
+def policy_projection(root,manifests,grouped,cc):
+    source_rows=[r for _,_,rows in manifests.values() for r in rows]
+    doc=math_policy.load(root,source_rows,cc)
+    if doc is None:
+        return None
+    selected=[r for path,keys in grouped.items()
+              for r in selected_bytes(path,keys,manifests)[1]]
+    return math_policy.project(doc,source_rows,selected,cc)
+
 def report(root,records,manifests,spec,grouped):
     images={}
     manifest_rows=[]
@@ -187,7 +197,10 @@ def report(root,records,manifests,spec,grouped):
         data=read(image,MAX_IMAGE)
         require(sha(data)==expected,"selected artifact digest mismatch: "+str(image))
         total+=len(data)
+    policy=policy_projection(root,manifests,grouped,spec["device_cc"])
     return dict(schema="DKR-MODEL-SCOPE-REPORT-V1",model=spec["model"],device_cc=spec["device_cc"],
+                math_policy_status="RECORDED" if policy is not None else "UNRECORDED",
+                math_policy_receipt_sha256=math_policy.digest(math_policy.encoded(policy)) if policy is not None else None,
                 master_profiles=len(records),master_manifests=len(manifests),
                 active_profiles=sum(len(keys) for keys in grouped.values()),active_manifests=len(grouped),
                 active_images=len(images),active_image_bytes=total,manifests=manifest_rows,
@@ -196,7 +209,7 @@ def report(root,records,manifests,spec,grouped):
                 selection_complete_for_model=False,verified_image_hashes=True,
                 runtime_abi_qualified=False,compilation=False,link_qualified=False),images
 
-def materialize(root,dest,grouped,manifests,images,cc):
+def materialize(root,dest,grouped,manifests,images,cc,expected_policy_sha256=None):
     dest=dest.resolve()
     require(dest!=root and root not in dest.parents and dest not in root.parents,
             "destination must be separate from master root")
@@ -218,6 +231,14 @@ def materialize(root,dest,grouped,manifests,images,cc):
             (stage/path.relative_to(root)).write_bytes(data)
         receipt=scope_receipt(grouped,manifests,cc)
         (stage/SCOPE_FILENAME).write_text(json.dumps(receipt,indent=2)+"\n")
+        policy=policy_projection(root,manifests,grouped,cc)
+        if policy is not None:
+            data=math_policy.encoded(policy)
+            if expected_policy_sha256 is not None:
+                require(math_policy.digest(data)==expected_policy_sha256,"math policy changed during materialization")
+            (stage/math_policy.FILENAME).write_bytes(data)
+        else:
+            require(expected_policy_sha256 is None,"recorded math policy disappeared")
         # Keep the selected root clean: no unselected manifests, no symlinks.
         require(not dest.exists(),"destination appeared during staging")
         stage.rename(dest)
@@ -318,6 +339,7 @@ def self_test():
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test",action="store_true")
+    p.add_argument("--require-math-policy",action="store_true")
     p.add_argument("--master-root",type=Path)
     p.add_argument("--inventory-out",type=Path)
     p.add_argument("--selection",type=Path)
@@ -328,6 +350,8 @@ def main():
         self_test();return
     if a.master_root is None or not (a.inventory_out or a.selection):
         p.error("specify --master-root and --inventory-out and/or --selection")
+    if a.require_math_policy and not a.selection:
+        p.error("--require-math-policy requires --selection")
     if (a.materialize or a.json_out) and not a.selection:
         p.error("--materialize/--json-out require --selection")
     root,records,manifests=inventory(a.master_root)
@@ -345,8 +369,12 @@ def main():
         spec=decode(read(a.selection,MAX_SELECTION_BYTES))
         grouped=selection(spec,records,manifests)
         result,images=report(root,records,manifests,spec,grouped)
+        if a.require_math_policy:
+            require(result["math_policy_status"]=="RECORDED","math policy not recorded; rebuild required")
         if a.materialize:
-            materialize(root,a.materialize,grouped,manifests,images,spec["device_cc"])
+            materialize(root,a.materialize,grouped,manifests,images,spec["device_cc"],
+                        result["math_policy_receipt_sha256"])
+        print("DKR_R126_MODEL_SCOPE_MATH_POLICY="+result["math_policy_status"])
         if a.json_out:
             with a.json_out.open("x") as f:
                 json.dump(result,f,indent=2);f.write("\n")
