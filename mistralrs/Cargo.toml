@@ -286,6 +286,8 @@ path = "examples/cookbook/agent/main.rs"
 no-default-features = true
 
 [features]
+# Explicit R1.26 strict native model qualification; not a production default.
+dkr-r126-native-qualification = ["cuda", "mistralrs-core/dkr-sm61-cubin-qualified", "mistralrs-core/dkr-static-closure-probe"]
 # Explicit experimental DKR inference; defaults remain unchanged.
 dkr-sm61-experimental = ["cuda-legacy", "mistralrs-core/dkr-sm61-experimental"]
 cuda-legacy-bf16 = ["cuda", "mistralrs-core/cuda-legacy-bf16"]
@@ -324,3 +326,8 @@ path = "examples/advanced/provider_f32/main.rs"
 name = "dkr_s684_model"
 path = "examples/advanced/dkr_s684_model/main.rs"
 required-features = ["cuda-legacy"]
+
+[[example]]
+name = "dkr_r126_s3b1_model"
+path = "examples/dkr_r126_s3b1_model.rs"
+required-features = ["dkr-r126-native-qualification"]
