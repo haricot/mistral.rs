@@ -13,6 +13,35 @@ use std::{
 use sha2::{Digest, Sha256};
 use mistralrs_kernel_runtime::universal::VerifiedKernel;
 
+const MATH_RECEIPT: &str = "dkr-math-policy.json";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+struct MathPolicy {
+    fast_math: bool,
+    fmad: bool,
+    ftz: bool,
+    prec_div: bool,
+    prec_sqrt: bool,
+}
+
+impl MathPolicy {
+    fn new(fast_math: bool) -> Self {
+        Self { fast_math, fmad: true, ftz: fast_math, prec_div: !fast_math, prec_sqrt: !fast_math }
+    }
+
+    fn flags(self) -> Vec<String> {
+        let mut flags = Vec::new();
+        if self.fast_math { flags.push("--use_fast_math".into()); }
+        flags.extend([
+            format!("--fmad={}", self.fmad),
+            format!("--ftz={}", self.ftz),
+            format!("--prec-div={}", self.prec_div),
+            format!("--prec-sqrt={}", self.prec_sqrt),
+        ]);
+        flags
+    }
+}
+
 struct Package {
     name: &'static str,
     source: &'static str,
@@ -104,16 +133,21 @@ const PACKAGES: &[Package] = &[
     Package { name: "attention-prep", source: "attention_prep.cu", fast_math: false },
 ];
 
-fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>, Option<PathBuf>), Box<dyn std::error::Error>> {
+fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>, Option<PathBuf>, bool), Box<dyn std::error::Error>> {
     let mut cc: Option<usize> = None;
     let mut output = PathBuf::from("kernel-packages/build/cuda");
     let mut python = String::from("python3");
     let mut cubin = false;
     let mut pair_existing = false;
+    let mut record_math_policy = false;
     let mut family: Option<String> = None;
     let mut consolidate_to: Option<PathBuf> = None;
     let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
+        if flag == "--record-math-policy" {
+            record_math_policy = true;
+            continue;
+        }
         if flag == "--cubin" {
             cubin = true;
             continue;
@@ -146,7 +180,10 @@ fn parse_args() -> Result<(usize, PathBuf, String, bool, bool, Option<String>, O
     if family.is_some() && consolidate_to.is_some() {
         return Err("--consolidate-to requires a full master staging tree".into());
     }
-    Ok((cc, output, python, cubin, pair_existing, family, consolidate_to))
+    if record_math_policy && (!cubin || pair_existing) {
+        return Err("--record-math-policy requires fresh --cubin compilation, not --pair-existing".into());
+    }
+    Ok((cc, output, python, cubin, pair_existing, family, consolidate_to, record_math_policy))
 }
 
 fn compile_ptx(
@@ -156,6 +193,7 @@ fn compile_ptx(
     fast_math: bool,
     mode: Option<&str>,
     header_dependencies: &[PathBuf],
+    explicit_policy: bool,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     fs::create_dir_all(out_dir)?;
     let mut builder = cudaforge::KernelBuilder::new()
@@ -170,7 +208,11 @@ fn compile_ptx(
         .arg("-U__CUDA_NO_HALF_CONVERSIONS__")
         .arg("-U__CUDA_NO_HALF2_OPERATORS__")
         .arg("-U__CUDA_NO_BFLOAT16_CONVERSIONS__");
-    if fast_math {
+    if explicit_policy {
+        for flag in MathPolicy::new(fast_math).flags() {
+            builder = builder.arg(&flag);
+        }
+    } else if fast_math {
         builder = builder.arg("--use_fast_math");
     }
     if !header_dependencies.is_empty() {
@@ -361,6 +403,37 @@ fn verified_master_rows(root: &Path, cc: usize) -> Result<(usize, MasterRows), B
     Ok((physical, rows))
 }
 
+// Sidecar is keyed by exact PTX/CUBIN digests, not paths or logical IDs.
+// No retrospective inference from the current source tree is permitted.
+fn write_math_receipt(
+    root: &Path, cc: usize, policies: &BTreeMap<String, MathPolicy>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_, rows) = verified_master_rows(root, cc)?;
+    let mut images = BTreeMap::new();
+    for row in rows.values() {
+        let ptx = row["sha256"].as_str().ok_or("missing PTX digest")?;
+        let cubin = row["cubin_sha256"].as_str().ok_or("missing paired CUBIN digest")?;
+        let policy = policies.get(ptx).ok_or("PTX not recorded by this compilation")?;
+        images.insert((ptx.to_owned(), cubin.to_owned()), serde_json::json!({
+            "ptx_sha256": ptx, "cubin_sha256": cubin, "math_policy": policy,
+        }));
+    }
+    let used: std::collections::BTreeSet<_> = images.keys().map(|(p, _)| p.clone()).collect();
+    if used != policies.keys().cloned().collect() {
+        return Err("compiled PTX set differs from packaged images".into());
+    }
+    let receipt = serde_json::json!({
+        "schema": "DKR-CUDA-MATH-POLICY-V1", "target_cc": cc,
+        "producer": "cudaforge", "images": images.values().collect::<Vec<_>>(),
+    });
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(root.join(MATH_RECEIPT))?;
+    file.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
+    file.write_all(b"\n")?;
+    println!("DKR_CUDAFORGE_MATH_POLICY=RECORDED target_cc={cc} images={}", images.len());
+    Ok(())
+}
+
 fn consolidate_master(
     python: &str, repo: &Path, raw: &Path, destination: &Path, cc: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -401,6 +474,15 @@ fn consolidate_master(
         if before != after || after_count > MAX_DISCOVERED_PACKAGES || after_count > before_count {
             return Err("consolidation changed verified profiles or exceeded physical budget".into());
         }
+        if raw.join(MATH_RECEIPT).is_file() {
+            let status = Command::new(python)
+                .arg(repo.join("tools/dkr_r126_math_policy.py"))
+                .arg("--root").arg(&raw)
+                .arg("--project-to").arg(&staged)
+                .arg("--exact")
+                .current_dir(repo).status()?;
+            if !status.success() { return Err("math policy consolidation refused".into()); }
+        }
         if destination.exists() || destination.symlink_metadata().is_ok() {
             return Err("consolidated output already exists".into());
         }
@@ -413,13 +495,40 @@ fn consolidate_master(
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let (cc, requested_output, python, cubin, pair_existing, family, consolidate_to) = parse_args()?;
+    let (cc, requested_output, python, cubin, pair_existing, family, consolidate_to, record_math_policy) = parse_args()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().ok_or("no repository root")?;
     let output = if requested_output.is_absolute() {
         requested_output
     } else {
         root.join(requested_output)
+    };
+    let target_root = output.join(format!("sm{cc}"));
+    if record_math_policy {
+        if target_root.exists() || target_root.symlink_metadata().is_ok() {
+            return Err("recorded math policy requires a fresh target root (including cache)".into());
+        }
+        for var in ["NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS"] {
+            if env::var_os(var).is_some_and(|v| !v.is_empty()) {
+                return Err(format!("external NVCC flag injection refused: {var}").into());
+            }
+        }
+    } else if target_root.join(MATH_RECEIPT).exists() {
+        return Err("recorded catalogue is immutable; use a fresh target root".into());
+    }
+    let mut policies = BTreeMap::<String, MathPolicy>::new();
+    let mut compile_ptx = |source: &Path, work: &Path, cc: usize, fast: bool,
+                           mode: Option<&str>, headers: &[PathBuf]|
+        -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let ptx = self::compile_ptx(source, work, cc, fast, mode, headers, record_math_policy)?;
+        if record_math_policy {
+            let digest = format!("{:x}", Sha256::digest(&fs::read(&ptx)?));
+            let policy = MathPolicy::new(fast);
+            if policies.insert(digest, policy).is_some_and(|old| old != policy) {
+                return Err("same PTX digest generated by conflicting math policies".into());
+            }
+        }
+        Ok(ptx)
     };
     let sources = root.join("kernel-packages/cuda");
     let vllm = root.join("mistralrs-paged-attn/src/cuda");
@@ -722,6 +831,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let images = stage_cubins(&output.join(format!("sm{cc}")), cc)?;
         println!("DKR_CUDAFORGE_CUBIN_PAIRED=STAGED target_cc={cc} images={images}");
     }
+    if record_math_policy {
+        write_math_receipt(&target_root, cc, &policies)?;
+    }
     if let Some(requested) = consolidate_to {
         let destination = if requested.is_absolute() { requested } else { root.join(requested) };
         consolidate_master(&python, root, &output.join(format!("sm{cc}")),
@@ -735,6 +847,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 mod consolidation_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn math_policy_flags_are_explicit() {
+        assert_eq!(MathPolicy::new(false).flags(), vec![
+            "--fmad=true", "--ftz=false", "--prec-div=true", "--prec-sqrt=true"]);
+        assert_eq!(MathPolicy::new(true).flags(), vec![
+            "--use_fast_math", "--fmad=true", "--ftz=true", "--prec-div=false", "--prec-sqrt=false"]);
+    }
 
     #[test]
     fn verifies_before_publish_and_preserves_raw_tree() -> Result<(), Box<dyn std::error::Error>> {
