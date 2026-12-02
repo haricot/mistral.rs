@@ -448,6 +448,35 @@ mod tests {
         assert!(add_image(&mut images,path,"aa",17).is_err());
     }
     #[test]
+    fn d4d_physical_verifier_and_semantic_drift() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let pkg = temp.path().join("family/fixture");
+        fs::create_dir_all(&pkg)?;
+        let ptx = b".version 8.0\n.target sm_61\n.address_size 64\n.visible .entry fixture(.param .u32 n) { ret; }\n";
+        fs::write(pkg.join("fixture.ptx"),ptx)?;
+        let mut row = serde_json::json!({
+            "schema":"DKR-KERNEL-MODULE-V1","abi":"dkr.typed.v1",
+            "operation":"fixture.op.v1","implementation_id":"cuda.fixture.v1",
+            "artifact":"fixture.ptx","sha256":mistralrs_kernel_runtime::digest(ptx),
+            "entry":"fixture","target_cc":61,"min_cc":61,"max_cc":61,
+            "block":[32,1,1],"shared_mem_bytes":0,
+            "arguments":[{"kind":"scalar","name":"n","dtype":"u32"}]
+        });
+        fs::write(pkg.join("manifest.json"),serde_json::to_vec(&row)?)?;
+        let physical = physical_inventory(temp.path(),61)?;
+        assert_eq!(physical.packages,1);
+        assert_eq!(physical.rows.len(),1);
+        let item = physical.rows.values().next().unwrap();
+        assert!(semantic_match(&row,&item.manifest)?);
+        assert_eq!(item.cubin_bytes,None);
+        row["block"] = serde_json::json!([64,1,1]);
+        assert!(!semantic_match(&row,&item.manifest)?);
+        assert!(physical_inventory(temp.path(),80).is_err());
+        fs::write(pkg.join("fixture.ptx"),b"tampered")?;
+        assert!(physical_inventory(temp.path(),61).is_err());
+        Ok(())
+    }
+    #[test]
     fn bound_master_rejects_stale_revision_and_mixed_target() -> Result<()> {
         let d:ModelCapabilityDescriptor=serde_json::from_value(serde_json::json!({
             "schema":"DKR-MODEL-CAPABILITIES-V1","model":"fixture","device_cc":61,
