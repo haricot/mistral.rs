@@ -13,7 +13,7 @@ impl<K:Eq> Eq for DeviceKey<K>{}
 pub struct LaunchPlanCache<K,P>{
     inner:PlanCache<DeviceKey<K>,P,MAX_LAUNCH_PLANS_PER_THREAD>,
 }
-impl<K:Copy+Eq,P> LaunchPlanCache<K,P>{
+impl<K:Eq,P> LaunchPlanCache<K,P>{
     pub const fn new()->Self{Self{inner:PlanCache::new()}}
     pub fn with_plan<T>(&mut self,key:K,device:&Device,prepare:impl FnOnce()->Result<P>,
         launch:impl FnOnce(&P)->Result<T>)->Result<T>{
@@ -45,6 +45,23 @@ mod tests {
         }
         assert_eq!(prepares.get(), 1);
         assert_eq!(cache.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reuses_owned_non_copy_shape_key() -> Result<()> {
+        let prepares = Cell::new(0);
+        let mut cache = LaunchPlanCache::<Vec<usize>, usize>::new();
+        for key in [vec![2, 4], vec![2, 4], vec![2, 8], vec![2, 4]] {
+            let expected = key[1];
+            let value = cache.with_plan(key, &Device::Cpu, || {
+                prepares.set(prepares.get() + 1);
+                Ok(expected)
+            }, |plan| Ok(*plan))?;
+            assert_eq!(value, expected);
+        }
+        assert_eq!(prepares.get(), 2);
+        assert_eq!(cache.len(), 2);
         Ok(())
     }
 
