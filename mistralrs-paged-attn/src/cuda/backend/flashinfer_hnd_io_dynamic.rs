@@ -134,7 +134,7 @@ pub fn reshape_and_cache_flashinfer(k:&Tensor,v:&Tensor,kc:&Tensor,vc:&Tensor,sl
                     .arg(&tokens).arg(&blocks).arg(&heads).arg(&hd).arg(&page).arg(&kr).arg(&vr);
                 if key.scaled{l.arg(&scales.k).arg(&scales.v);}
                 l.launch(config)?;Ok(())
-            })
+            }).map_err(|e|candle_core::Error::msg(e.to_string()))
         }))
     }}}
     dispatch!(key,run)
@@ -180,7 +180,7 @@ pub fn gather_kv_cache_flashinfer(kc:&Tensor,vc:&Tensor,table:&Tensor,offsets:&T
                         .arg(&tokens).arg(&seqs).arg(&blocks).arg(&heads).arg(&hd).arg(&page).arg(&stride);
                     if key.scaled{l.arg(&scales.k).arg(&scales.v);}
                     l.launch(config)?;Ok(())
-                })
+                }).map_err(|e|candle_core::Error::msg(e.to_string()))
             }))
         }}}
         dispatch!(key,run)?;
