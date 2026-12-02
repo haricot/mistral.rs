@@ -120,7 +120,7 @@ pub fn concat_and_cache_mla(c:&Tensor,p:&Tensor,cc:&Tensor,pc:&Tensor,slots:&Ten
                 l.arg(&cp).arg(&pp).arg(&ccp).arg(&pcp).arg(&sp).arg(&tokens).arg(&blocks)
                     .arg(&page).arg(&rank).arg(&rope).arg(&cs).arg(&ps);
                 l.launch(config)?;Ok(())
-            })
+            }).map_err(|e|candle_core::Error::msg(e.to_string()))
         }))
     }}}
     match k.dtype{DType::F16=>run!(half::f16),DType::BF16=>run!(half::bf16),DType::F32=>run!(f32),_=>unreachable!()}
@@ -165,7 +165,7 @@ pub fn gather_mla_cache(cc:&Tensor,pc:&Tensor,table:&Tensor,offsets:&Tensor,map:
                     l.arg(&ccp).arg(&pcp).arg(&tp).arg(&op).arg(&mp).arg(&cp).arg(&pp)
                         .arg(&tokens).arg(&seqs).arg(&blocks).arg(&page).arg(&stride).arg(&rank).arg(&rope);
                     l.launch(config)?;Ok(())
-                })
+                }).map_err(|e|candle_core::Error::msg(e.to_string()))
             }))
         }}}
         match k.dtype{DType::F16=>run!(half::f16),DType::BF16=>run!(half::bf16),DType::F32=>run!(f32),_=>unreachable!()}?;
