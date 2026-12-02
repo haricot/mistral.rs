@@ -181,6 +181,9 @@ fn grouped_run(weights:&[&QTensor],xs:&Tensor,src:Option<&CudaSlice<u32>>,dst:&C
     let (dp,_dstg)=slice_ptr_on_stream(dst,0,&stream);
     let (bp,_bg)=slice_ptr_on_stream(bounds,0,&stream);
     let (ki,pi,ai,ei,ci,si,bki)=(k as i32,padded as i32,a as i32,e as i32,cap as i32,source_rows as i32,blocks as i32);
+    macro_rules! run {($plan:expr,$($arg:expr),+)=>{unsafe{$plan.with_prevalidated_launch(|fun,cfg|{
+    let mut b=stream.launch_builder(fun);$(b.arg(&$arg);)+ b.launch(cfg)?;Ok(())
+    })}.map_err(|e|candle_core::Error::msg(e.to_string()))?}}
     macro_rules! launch {($t:ty)=>{{
         let (xp,_xg)=slice_ptr_on_stream(st.as_cuda_slice::<$t>()?,l.start_offset(),&stream);
         if xp%16!=0 {candle_core::bail!("DKR compact activation alignment");}
@@ -192,16 +195,14 @@ fn grouped_run(weights:&[&QTensor],xs:&Tensor,src:Option<&CudaSlice<u32>>,dst:&C
         }else{None};
         let mut results=Vec::with_capacity(weights.len());
         for (index,(w,key)) in weights.iter().zip(keys.iter().copied()).enumerate(){
-            let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+            let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
             let ni=key.n as i32;
             let elements=(a*key.n) as i32;
             let mut out=unsafe{dev.alloc::<f32>(elements as usize)?};
             {
                 let (yp,_yg)=slice_ptr_mut_on_stream(&mut out,0,&stream);
                 PLANS.with(|cache|cache.borrow_mut().with_plan(key,&device,||prepare(key,&device),|p|{
-                    macro_rules! run {($plan:expr,$($arg:expr),+)=>{unsafe{$plan.with_prevalidated_launch(|fun,cfg|{
-                        let mut b=stream.launch_builder(fun);$(b.arg(&$arg);)+ b.launch(cfg)?;Ok(())
-                    })}.map_err(|e|candle_core::Error::msg(e.to_string()))?}}
+
                     if index==0 {
                         run!(p.work,bp,tp,cp,ei,ai,ci);
                         if let Some((p,_))=&up_ptr{
@@ -385,7 +386,7 @@ pub(crate) fn grouped_row(w:&QTensor,q:&CudaSlice<u8>,k:usize,padded:usize,bound
     let out_rows=if routing.is_some(){a/topk}else{a};let count=i32_span(mul(out_rows,n)?)?;
     let key=RowGroupedKey{fmt,n,k,padded,e,a,topk,input_rows,packed,smem,weighted:routing.is_some()};
     let stream=dev.cuda_stream();
-    let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+    let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
     let (qp,_qg)=slice_ptr_on_stream(q,0,&stream);
     let (bp,_bg)=slice_ptr_on_stream(bounds,0,&stream);
     let (ip,_ig)=slice_ptr_on_stream(ids,0,&stream);
