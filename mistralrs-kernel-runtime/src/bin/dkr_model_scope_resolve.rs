@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use mistralrs_kernel_runtime::model_scope::{CapabilityComponent, Coverage, OperationRequirement, ProfileIdentity, CAPABILITY_SCHEMA};
-use std::{fs::{File, OpenOptions}, io::{Read, Write}, path::Path};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
+use mistralrs_kernel_runtime::universal::{KernelManifest, Parameter, VerifiedKernel,
+    MAX_CATALOG_PROFILES, MAX_DISCOVERED_PACKAGES, MAX_DISCOVERY_DEPTH, MANIFEST_FILENAME};
 
 #[derive(Deserialize)]
 struct MasterInventory {
@@ -116,7 +118,178 @@ fn requirement_ids(reqs: &[OperationRequirement], cc: u32) -> Result<IdentitySet
     Ok(out)
 }
 
-fn source_preview(index_report: &Value, graph_report: &Value, projection: &Value, cc: u32) -> Result<()> {
+// The physical preview is deliberately read-only. It reuses the runtime's
+// package verifier, not KernelCatalog::discover (which applies active limits
+// to the entire master). No descriptor or deployment selection is published.
+struct PhysicalRow {
+    package: PathBuf,
+    manifest: KernelManifest,
+    ptx_bytes: usize,
+    cubin_bytes: Option<usize>,
+}
+struct PhysicalInventory {
+    rows: BTreeMap<ProfileIdentity, PhysicalRow>,
+    packages: usize,
+}
+fn physical_inventory(root: &Path, cc: u32) -> Result<PhysicalInventory> {
+    ensure!(fs::symlink_metadata(root)?.is_dir(), "master root must be a real directory");
+    let root = root.canonicalize()?;
+    let mut pending = vec![(root.clone(),0usize)];
+    let mut rows = BTreeMap::new();
+    let mut packages = 0usize;
+    while let Some((dir,depth)) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            ensure!(!ty.is_symlink(), "symlink in staging tree: {}", entry.path().display());
+            if depth == 0 && entry.file_name() == "_cudaforge_cache" {
+                ensure!(ty.is_dir(), "invalid compiler cache");
+                continue;
+            }
+            ensure!(entry.file_name() != "dkr-active-scope.json",
+                "active scope is not a master staging tree");
+            if ty.is_dir() {
+                ensure!(depth < MAX_DISCOVERY_DEPTH, "master discovery depth exceeded");
+                pending.push((entry.path(),depth+1));
+            } else if entry.file_name() == MANIFEST_FILENAME {
+                ensure!(ty.is_file(), "invalid manifest file");
+                packages += 1;
+                ensure!(packages <= 16384, "master package bound");
+                let path = entry.path();
+                for module in VerifiedKernel::read_package(&path)
+                    .with_context(|| format!("verify package {}",path.display()))? {
+                    let id = ProfileIdentity::from(&module.manifest);
+                    ensure!(id.target_cc == cc, "physical master target mismatch");
+                    let row = PhysicalRow { package:path.clone(), ptx_bytes:module.ptx.len(),
+                        cubin_bytes:module.cubin.as_ref().map(|b| b.len()), manifest:module.manifest };
+                    ensure!(rows.insert(id,row).is_none(), "duplicate physical identity");
+                    ensure!(rows.len() <= 262144, "master metadata bound");
+                }
+            }
+        }
+    }
+    ensure!(!rows.is_empty(), "no verified profiles in master");
+    Ok(PhysicalInventory { rows, packages })
+}
+
+fn semantic_match(row: &Value, manifest: &KernelManifest) -> Result<bool> {
+    let args: Vec<Parameter> = serde_json::from_value(row["arguments"].clone())?;
+    let block: [u32;3] = serde_json::from_value(row["block"].clone())?;
+    Ok(row["entry"] == manifest.entry.as_str() &&
+        row["min_cc"] == manifest.min_cc && row["max_cc"] == manifest.max_cc &&
+        row["shared_mem_bytes"] == manifest.shared_mem_bytes &&
+        block == manifest.block && args == manifest.arguments)
+}
+
+fn check_physical_budget(packages: usize) -> Result<()> {
+    ensure!((1..=MAX_DISCOVERED_PACKAGES).contains(&packages), "active physical manifest bound");
+    Ok(())
+}
+
+fn add_image(images: &mut BTreeMap<PathBuf,(String,usize)>, path: PathBuf, hash: &str, bytes: usize) -> Result<()> {
+    let item = (hash.to_ascii_lowercase(),bytes);
+    if let Some(old) = images.get(&path) {
+        ensure!(old == &item, "conflicting physical image identity");
+    } else {
+        images.insert(path,item);
+    }
+    Ok(())
+}
+
+fn physical_preview(
+    physical: &PhysicalInventory, rows: &BTreeMap<ProfileIdentity,&Value>,
+    selected: &IdentitySet, cc: u32,
+) -> Result<()> {
+    let mut packages = BTreeSet::new();
+    let mut ptx = BTreeMap::new();
+    let mut cubin = BTreeMap::new();
+    let mut missing = 0usize;
+    let mut mismatched = 0usize;
+    let mut unpaired = 0usize;
+    let mut matched = 0usize;
+    let mut master_matches = 0usize;
+    for (id,item) in &physical.rows {
+        if let Some(row) = rows.get(id) {
+            if semantic_match(row,&item.manifest)? { master_matches += 1; }
+        }
+    }
+    for id in selected {
+        let row = rows.get(id).context("selected identity missing from source index")?;
+        let family = string(row,"family")?;
+        let Some(item) = physical.rows.get(id) else {
+            missing += 1;
+            println!("DKR_R126_D4D_ARTIFACT_GAP cc={cc} family={family} operation={} implementation={} reason=missing",
+                id.operation,id.implementation_id);
+            continue;
+        };
+        let m = &item.manifest;
+        if !semantic_match(row,m)? {
+            mismatched += 1;
+            println!("DKR_R126_D4D_ARTIFACT_GAP cc={cc} family={family} operation={} implementation={} reason=semantic_mismatch",
+                id.operation,id.implementation_id);
+            continue;
+        }
+        matched += 1;
+        packages.insert(item.package.clone());
+        let parent = item.package.parent().context("package without directory")?;
+        add_image(&mut ptx,parent.join(&m.artifact).canonicalize()?,&m.sha256,item.ptx_bytes)?;
+        if let (Some(name),Some(hash),Some(bytes)) = (&m.cubin_artifact,&m.cubin_sha256,item.cubin_bytes) {
+            add_image(&mut cubin,parent.join(name).canonicalize()?,hash,bytes)?;
+        } else {
+            unpaired += 1;
+            println!("DKR_R126_D4D_ARTIFACT_GAP cc={cc} family={family} operation={} implementation={} reason=cubin_missing",
+                id.operation,id.implementation_id);
+        }
+    }
+    let complete = missing == 0 && mismatched == 0;
+    let budget_fit = complete && check_physical_budget(packages.len()).is_ok();
+    let master_complete = master_matches == rows.len() && physical.rows.len() == rows.len();
+    let master_consolidated = physical.packages <= MAX_DISCOVERED_PACKAGES;
+    let status = if !complete || unpaired != 0 || !budget_fit { "BLOCKED" } else { "FIT" };
+    println!("DKR_R126_D4D_PHYSICAL_PREVIEW={status} cc={cc} master_profiles={} master_manifests={} master_semantic_matches={master_matches} master_complete={master_complete} master_consolidated={master_consolidated} requested={} matched={matched} missing={missing} semantic_mismatch={mismatched} cubin_missing={unpaired} active_manifests={} physical_limit={} ptx_images={} cubin_images={} ptx_bytes={} cubin_bytes={} partial_budget_fit={budget_fit} source_build_provenance_verified=false gpu_link_verified=false deployable=false",
+        physical.rows.len(),physical.packages,selected.len(),packages.len(),MAX_DISCOVERED_PACKAGES,
+        ptx.len(),cubin.len(),ptx.values().map(|x|x.1 as u64).sum::<u64>(),
+        cubin.values().map(|x|x.1 as u64).sum::<u64>());
+    ensure!(complete && budget_fit && unpaired == 0, "physical preview incomplete; see artifact gaps");
+    Ok(())
+}
+
+fn logical_budget_preview(
+    descriptor: &ModelCapabilityDescriptor, master: &[ProfileMetadata],
+    rows: &BTreeMap<ProfileIdentity,&Value>, cc: u32,
+) -> Result<()> {
+    // Budget-only witness: the entire selectable union, not a model.
+    // No dependencies are required because every selectable profile is
+    // already a root. Keep the producer-only entries out of the union.
+    let mut grouped: BTreeMap<String,Vec<String>> = BTreeMap::new();
+    for (id,row) in rows {
+        if row["classification"] != "producer_only" {
+            grouped.entry(id.operation.clone()).or_default().push(id.implementation_id.clone());
+        }
+    }
+    let total: usize = grouped.values().map(Vec::len).sum();
+    ensure!(total == if cc == 61 {4539} else {3832}, "selectable union drift");
+    let mut d = descriptor.clone();
+    d.model = "selectable-union-budget-witness".into();
+    d.components[0].requirements = grouped.into_iter().map(|(operation,ids)|
+        OperationRequirement { operation, implementations:Some(ids) }).collect();
+    let result = resolve_model_scope(&d,master,&[]);
+    let status = if total > MAX_CATALOG_PROFILES {
+        let err = result.err().context("oversized union unexpectedly admitted")?;
+        ensure!(format!("{err:#}").contains("active logical profile bound"), "unexpected logical budget error: {err:#}");
+        "REJECT"
+    } else {
+        let plan = result?;
+        ensure!(plan.selection.profiles.len() == total && plan.materialization_selection().is_err(),
+            "selectable union witness mismatch");
+        "FIT"
+    };
+    println!("DKR_R126_D4D_LOGICAL_UNION={status} cc={cc} selectable={total} logical_limit={} model_coverage=false deployable=false",MAX_CATALOG_PROFILES);
+    Ok(())
+}
+
+fn source_preview(index_report: &Value, graph_report: &Value, projection: &Value, cc: u32,
+                  budget: bool, physical_root: Option<&Path>) -> Result<()> {
     ensure!(matches!(cc, 61 | 80), "unreviewed preview target");
     ensure!(index_report["schema"] == "dkr.r126.s9c3a2d4a.semantic.v1"
         && graph_report["schema"] == "dkr.r126.s9c3a2d4b4.conditional.v1"
@@ -164,6 +337,7 @@ fn source_preview(index_report: &Value, graph_report: &Value, projection: &Value
         dependencies.push(ProfileDependency { profile:id, requires });
     }
     ensure!(owners.len() == if cc == 61 {2427} else {1637}, "source graph owner count drift");
+    let physical = physical_root.map(|root| physical_inventory(root,cc)).transpose()?;
     let models = array(projection,"models")?;
     ensure!(!models.is_empty(), "no model projection");
     for model in models {
@@ -210,19 +384,32 @@ fn source_preview(index_report: &Value, graph_report: &Value, projection: &Value
         }
         println!("DKR_R126_D4D0_SOURCE_PREVIEW=PASS architecture={} cc={} master={} seeds={} selected={} added={} conditional_reached=false missing_dependency_rejected={} coverage=partial deployable=false",
             descriptor.model,cc,master.len(),seeds.len(),selected.len(),selected.len()-seeds.len(),missing_dependency_rejected);
+        if budget {
+            logical_budget_preview(&descriptor,&master,&rows,cc)?;
+            println!("DKR_R126_D4D_MODEL_LOGICAL=FIT cc={cc} selected={} logical_limit={} coverage=partial deployable=false",
+                selected.len(),MAX_CATALOG_PROFILES);
+            if let Some(ref physical) = physical {
+                physical_preview(physical,&rows,&selected,cc)?;
+            } else {
+                println!("DKR_R126_D4D_PHYSICAL_PREVIEW=PENDING cc={cc} reason=no_master_root deployable=false");
+            }
+        }
     }
     Ok(())
 }
 
 fn main()->Result<()>{
     let mut args:Vec<_>=std::env::args_os().skip(1).collect();
-    if args.first().is_some_and(|x| x == "--source-preview") {
-        ensure!(args.len()==5,"usage: dkr_model_scope_resolve --source-preview D4A_JSON D4B4_JSON D4C2_JSON CC");
+    let budget = args.first().is_some_and(|x| x == "--budget-preview");
+    if budget || args.first().is_some_and(|x| x == "--source-preview") {
+        ensure!(args.len()==5 || (budget && args.len()==6),
+            "usage: dkr_model_scope_resolve --source-preview|--budget-preview D4A_JSON D4B4_JSON D4C2_JSON CC [MASTER_ROOT for budget only]");
         let index:Value=read_json(Path::new(&args[1]),256*1024*1024)?;
         let graph:Value=read_json(Path::new(&args[2]),256*1024*1024)?;
         let projection:Value=read_json(Path::new(&args[3]),32*1024*1024)?;
         let cc:u32=args[4].to_str().context("invalid target")?.parse()?;
-        return source_preview(&index,&graph,&projection,cc);
+        let physical_root = args.get(5).map(|p| Path::new(p));
+        return source_preview(&index,&graph,&projection,cc,budget,physical_root);
     }
     let bound=args.first().is_some_and(|x| x == "--bound");
     if bound { args.remove(0); }
@@ -246,6 +433,20 @@ fn main()->Result<()>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn d4d_physical_budget_boundaries() {
+        assert!(check_physical_budget(0).is_err());
+        assert!(check_physical_budget(1).is_ok());
+        assert!(check_physical_budget(MAX_DISCOVERED_PACKAGES).is_ok());
+        assert!(check_physical_budget(MAX_DISCOVERED_PACKAGES+1).is_err());
+        let mut images=BTreeMap::new();
+        let path=PathBuf::from("fixture.ptx");
+        assert!(add_image(&mut images,path.clone(),"aa",16).is_ok());
+        assert!(add_image(&mut images,path.clone(),"AA",16).is_ok());
+        assert_eq!(images.len(),1);
+        assert!(add_image(&mut images,path.clone(),"bb",16).is_err());
+        assert!(add_image(&mut images,path,"aa",17).is_err());
+    }
     #[test]
     fn bound_master_rejects_stale_revision_and_mixed_target() -> Result<()> {
         let d:ModelCapabilityDescriptor=serde_json::from_value(serde_json::json!({
