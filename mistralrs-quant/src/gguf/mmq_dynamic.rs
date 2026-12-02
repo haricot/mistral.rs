@@ -199,7 +199,7 @@ fn run(weights:&[&QTensor],xs:&Tensor,glu:Option<(&Tensor,i32)>)->Result<Vec<Ten
             }else{None};
             let mut outputs=Vec::with_capacity(weights.len());
             for (index,(w,key)) in weights.iter().zip(keys.iter().copied()).enumerate() {
-                let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+                let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
                 let ni=key.n as i32;
                 let mut out=unsafe{dev.alloc::<$t>(key.n*batch)?};
                 {
