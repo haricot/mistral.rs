@@ -496,7 +496,8 @@ __device__ __forceinline__ float ordered_to_float(uint32_t ordered) {
 __device__ __forceinline__ void ranked_radix_sort_pack(
 #else
 __global__ void ranked_radix_sort_pack(
-#endiffloat *__restrict__ packed_output,
+#endif
+                                       float *__restrict__ packed_output,
                                        int top_k) {
   const uint32_t lane = threadIdx.x;
   float *row_output = packed_output + static_cast<size_t>(blockIdx.x) * 2 * top_k;
