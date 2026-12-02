@@ -5,56 +5,14 @@ use std::{env, fs, path::PathBuf};
 #[allow(dead_code)]
 #[path = "src/universal.rs"]
 mod universal;
-use universal::{KernelCatalog, KernelManifest, Parameter};
+use universal::KernelCatalog;
+use std::collections::BTreeMap;
 #[allow(dead_code)]
 #[path = "src/model_scope.rs"]
 mod model_scope;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-fn manifest_source(m: &KernelManifest) -> String {
-    let arguments = m
-        .arguments
-        .iter()
-        .map(|arg| match arg {
-            Parameter::Tensor {
-                name,
-                dtype,
-                rank,
-                access,
-                representation,
-            } => {
-                let representation = representation
-                    .as_ref()
-                    .map(|value| format!("Some({value:?}.into())"))
-                    .unwrap_or("None".into());
-                format!(
-                    "Parameter::Tensor {{ name:{name:?}.into(), dtype:ElementType::{dtype:?}, \
-                     rank:{rank}, access:Access::{access:?}, representation:{representation} }}"
-                )
-            }
-            Parameter::Scalar { name, dtype } => format!(
-                "Parameter::Scalar {{ name:{name:?}.into(), dtype:ElementType::{dtype:?} }}"
-            ),
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let cubin_artifact = m.cubin_artifact.as_ref()
-        .map(|path| format!("Some(std::path::PathBuf::from({:?}))", path.to_str().unwrap()))
-        .unwrap_or_else(|| "None".into());
-    let cubin_sha256 = m.cubin_sha256.as_ref()
-        .map(|sha| format!("Some({sha:?}.into())"))
-        .unwrap_or_else(|| "None".into());
-    format!(
-        "KernelManifest {{ schema:{:?}.into(), abi:{:?}.into(), operation:{:?}.into(), \
-         implementation_id:{:?}.into(), artifact:{:?}.into(), sha256:{:?}.into(), \
-         cubin_artifact:{cubin_artifact}, cubin_sha256:{cubin_sha256}, entry:{:?}.into(), \
-         target_cc:{}, min_cc:{}, max_cc:{}, block:{:?}, shared_mem_bytes:{}, arguments:vec![{arguments}] }}",
-        m.schema, m.abi, m.operation, m.implementation_id, m.artifact, m.sha256, m.entry,
-        m.target_cc, m.min_cc, m.max_cc, m.block, m.shared_mem_bytes
-    )
 }
 
 fn main() -> Result<()> {
@@ -64,6 +22,8 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=src/model_scope.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut rows = Vec::new();
+    let mut ptx_images = BTreeMap::<String, PathBuf>::new();
+    let mut cubin_images = BTreeMap::<String, PathBuf>::new();
     let mut root_literal = "None".into();
     let mut scope_literal = "None".into();
     if let Some(root) = env::var_os(EMBED_ENV) {
@@ -94,35 +54,88 @@ fn main() -> Result<()> {
                 }
             }
         }
-        let mut written = std::collections::BTreeSet::new();
         for module in modules {
             let m = &module.manifest;
-            let copy = out.join(format!("dkr-typed-{}.ptx", m.sha256.to_ascii_lowercase()));
-            if written.insert(copy.clone()) { fs::write(&copy, module.ptx.as_bytes())?; }
-            let cubin = if let Some(image) = &module.cubin {
-                let hash = m.cubin_sha256.as_ref().expect("validated paired CUBIN hash");
-                let image_copy = out.join(format!("dkr-typed-{}.cubin", hash.to_ascii_lowercase()));
-                if written.insert(image_copy.clone()) { fs::write(&image_copy, image.as_ref())?; }
-                format!("Some(SharedImage::Embedded(&include_bytes!({image_copy:?})[..]))")
-            } else {
-                "None".into()
-            };
-            rows.push(format!(
-                "VerifiedKernel {{ manifest:{}, ptx:SharedImage::Embedded(include_str!({copy:?})), cubin:{cubin}, \
-                 manifest_sha256:{:?}.into() }}",
-                manifest_source(m),
-                module.manifest_sha256
-            ));
+            let hash = m.sha256.to_ascii_lowercase();
+            if !ptx_images.contains_key(&hash) {
+                let copy = out.join(format!("dkr-typed-{hash}.ptx"));
+                fs::write(&copy, module.ptx.as_bytes())?;
+                ptx_images.insert(hash, copy);
+            }
+            if let Some(image) = &module.cubin {
+                let hash = m.cubin_sha256.as_ref().expect("validated paired CUBIN hash")
+                    .to_ascii_lowercase();
+                if !cubin_images.contains_key(&hash) {
+                    let copy = out.join(format!("dkr-typed-{hash}.cubin"));
+                    fs::write(&copy, image.as_ref())?;
+                    cubin_images.insert(hash, copy);
+                }
+            }
+            rows.push(serde_json::json!({
+                "manifest": m,
+                "manifest_sha256": module.manifest_sha256,
+            }));
         }
     }
+    // One include per unique image, not per logical profile. Keep the
+    // metadata in a compact data file instead of a giant constructor MIR.
+    // The build verifier above still checks all images, ABI and scope receipt.
     let source = if rows.is_empty() {
-        "Err(anyhow!(\"typed artifacts were not embedded\"))".into()
+        "fn load() -> Result<KernelCatalog> { Err(anyhow!(\"typed artifacts were not embedded\")) }".into()
     } else {
-        format!("use crate::universal::{{Access,ElementType,KernelManifest,Parameter,VerifiedKernel,SharedImage}}; \
-                 KernelCatalog::from_build_verified(vec![{}])", rows.join(",\n"))
+        let metadata = out.join("dkr-typed-metadata.json");
+        fs::write(&metadata, serde_json::to_vec(&rows)?)?;
+        let ptx = ptx_images.iter().map(|(hash, path)|
+            format!("({hash:?}, include_str!({path:?}))"))
+            .collect::<Vec<_>>().join(",\n");
+        let cubin = cubin_images.iter().map(|(hash, path)|
+            format!("({hash:?}, &include_bytes!({path:?})[..])"))
+            .collect::<Vec<_>>().join(",\n");
+        println!("cargo:warning=DKR_TYPED_EMBED_LAYOUT profiles={} unique_ptx={} unique_cubin={} metadata_bytes={}",
+            rows.len(), ptx_images.len(), cubin_images.len(), fs::metadata(&metadata)?.len());
+        format!(r#"
+static PTX_IMAGES: &[(&str, &str)] = &[{ptx}];
+static CUBIN_IMAGES: &[(&str, &[u8])] = &[{cubin}];
+static METADATA: &str = include_str!({metadata:?});
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmbeddedProfile {{
+    manifest: crate::universal::KernelManifest,
+    manifest_sha256: String,
+}}
+
+fn load() -> Result<KernelCatalog> {{
+    use crate::universal::{{SharedImage, VerifiedKernel}};
+    let profiles: Vec<EmbeddedProfile> = serde_json::from_str(METADATA)?;
+    anyhow::ensure!(profiles.len() <= crate::universal::MAX_CATALOG_PROFILES,
+        "embedded logical profile count exceeded");
+    let mut modules = Vec::with_capacity(profiles.len());
+    for row in profiles {{
+        let hash = row.manifest.sha256.to_ascii_lowercase();
+        let p = PTX_IMAGES.binary_search_by_key(&hash.as_str(), |(key, _)| *key)
+            .map_err(|_| anyhow!("embedded PTX image missing"))?;
+        let cubin = if let Some(hash) = &row.manifest.cubin_sha256 {{
+            let hash = hash.to_ascii_lowercase();
+            let c = CUBIN_IMAGES.binary_search_by_key(&hash.as_str(), |(key, _)| *key)
+                .map_err(|_| anyhow!("embedded CUBIN image missing"))?;
+            Some(SharedImage::Embedded(CUBIN_IMAGES[c].1))
+        }} else {{
+            None
+        }};
+        modules.push(VerifiedKernel {{
+            manifest: row.manifest,
+            manifest_sha256: row.manifest_sha256,
+            ptx: SharedImage::Embedded(PTX_IMAGES[p].1),
+            cubin,
+        }});
+    }}
+    KernelCatalog::from_build_verified(modules)
+}}
+"#)
     };
     fs::write(out.join("dkr_typed_embedded.rs"), format!(
-        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\nfn load() -> Result<KernelCatalog> {{ {source} }}\n"
+        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\n{source}\n"
     ))?;
     Ok(())
 }
