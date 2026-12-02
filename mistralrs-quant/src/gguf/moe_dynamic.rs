@@ -205,8 +205,8 @@ fn grouped_run(weights:&[&QTensor],xs:&Tensor,src:Option<&CudaSlice<u32>>,dst:&C
 
                     if index==0 {
                         run!(p.work,bp,tp,cp,ei,ai,ci);
-                        if let Some((p,_))=&up_ptr{
-                            let up=*p;
+                        if let Some((up_address,_))=&up_ptr{
+                            let up=*up_address;
                             run!(p.encode,xp,up,sp,scratch,ki,pi,ai,si,act,use_src);
                         }else{run!(p.encode,xp,sp,scratch,ki,pi,ai,si);}
                     }
