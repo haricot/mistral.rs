@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 #[allow(dead_code)]
 #[path = "src/model_scope.rs"]
 mod model_scope;
+#[allow(dead_code)]
+#[path = "src/math_policy.rs"]
+mod math_policy;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -20,16 +23,40 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-env-changed={EMBED_ENV}");
     println!("cargo:rerun-if-changed=src/universal.rs");
     println!("cargo:rerun-if-changed=src/model_scope.rs");
+    println!("cargo:rerun-if-changed=src/math_policy.rs");
+    const REQUIRE_POLICY: &str = "DKR_REQUIRE_MATH_POLICY_BUILD";
+    println!("cargo:rerun-if-env-changed={REQUIRE_POLICY}");
+    let require_policy = match env::var(REQUIRE_POLICY) {
+        Ok(v) if v == "1" => true,
+        Ok(v) if v == "0" => false,
+        Err(env::VarError::NotPresent) => false,
+        _ => anyhow::bail!("DKR_REQUIRE_MATH_POLICY_BUILD must be 0 or 1"),
+    };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut rows = Vec::new();
     let mut ptx_images = BTreeMap::<String, PathBuf>::new();
     let mut cubin_images = BTreeMap::<String, PathBuf>::new();
     let mut root_literal = "None".into();
     let mut scope_literal = "None".into();
+    let mut policy_literal = String::from("None");
+    let mut policy_digest_literal = String::from("None");
     if let Some(root) = env::var_os(EMBED_ENV) {
         let root = PathBuf::from(root).canonicalize()?;
         root_literal = format!("Some({:?})", root.to_str().unwrap());
         let catalog = KernelCatalog::discover(&root)?;
+        if let Some((receipt, raw)) = math_policy::read(&root)? {
+            receipt.verify_catalog(&catalog)?;
+            println!("cargo:rerun-if-changed={}", root.join(math_policy::FILENAME).display());
+            let path = out.join(math_policy::FILENAME);
+            fs::write(&path, &raw)?;
+            policy_literal = format!("Some(include_str!({path:?}))");
+            let hash = digest(&raw);
+            policy_digest_literal = format!("Some({hash:?})");
+            println!("cargo:warning=DKR_TYPED_MATH_POLICY=VERIFIED images={} receipt_sha256={hash}", receipt.images.len());
+        } else {
+            anyhow::ensure!(!require_policy, "required math policy receipt missing");
+            println!("cargo:warning=DKR_TYPED_MATH_POLICY=UNRECORDED");
+        }
         let scope_path = root.join(model_scope::SCOPE_FILENAME);
         if let Some(receipt) = model_scope::read_scope_receipt(&root)? {
             println!("cargo:rerun-if-changed={}", scope_path.display());
@@ -77,6 +104,8 @@ fn main() -> Result<()> {
             }));
         }
     }
+    anyhow::ensure!(!require_policy || policy_literal != "None",
+        "required math policy needs an embedded catalogue");
     // One include per unique image, not per logical profile. Keep the
     // metadata in a compact data file instead of a giant constructor MIR.
     // The build verifier above still checks all images, ABI and scope receipt.
@@ -135,7 +164,7 @@ fn load() -> Result<KernelCatalog> {{
 "#)
     };
     fs::write(out.join("dkr_typed_embedded.rs"), format!(
-        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\n{source}\n"
+        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\npub const MATH_POLICY_RECEIPT: Option<&str> = {policy_literal};\npub const MATH_POLICY_RECEIPT_SHA256: Option<&str> = {policy_digest_literal};\n{source}\n"
     ))?;
     Ok(())
 }
