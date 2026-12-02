@@ -69,6 +69,18 @@ fn valid_digest(s: &str) -> bool {
 }
 
 impl MathPolicyReceipt {
+    pub fn verify_catalog(&self, catalog: &crate::universal::KernelCatalog) -> Result<()> {
+        let mut pairs = BTreeSet::new();
+        for module in catalog.verified_modules() {
+            let m = &module.manifest;
+            ensure!(m.target_cc == self.target_cc, "math receipt catalogue target mismatch");
+            let cubin = m.cubin_sha256.as_ref().context("math receipt requires paired CUBIN")?;
+            ensure!(module.cubin.is_some(), "math receipt requires admitted CUBIN");
+            pairs.insert((m.sha256.to_ascii_lowercase(), cubin.to_ascii_lowercase()));
+        }
+        self.verify(self.target_cc, &pairs)
+    }
+
     pub fn verify(&self, cc: u32, expected: &BTreeSet<ImagePair>) -> Result<()> {
         ensure!(self.schema == SCHEMA && self.producer == "cudaforge" && self.target_cc == cc,
             "math receipt schema, producer or target mismatch");
