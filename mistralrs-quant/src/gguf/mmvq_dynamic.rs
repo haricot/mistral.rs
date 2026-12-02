@@ -144,7 +144,7 @@ pub(super) fn shared_lhs(weights:&[&QTensor], xs:&Tensor) -> Result<Vec<Tensor>>
             let (xp,_xg)=slice_ptr_on_stream(storage.as_cuda_slice::<$t>()?,layout.start_offset(),&stream);
             let mut outputs=Vec::with_capacity(weights.len());
             for (index,(w,(key,count))) in weights.iter().zip(keys.iter().copied()).enumerate(){
-                let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+                let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
                 let ni=key.n as i32;
                 let mut out=unsafe{dev.alloc::<$t>(count)?};
                 {
@@ -293,7 +293,7 @@ pub(crate) fn gated_mix(w:&QTensor,x:&Tensor,r:&Tensor,streams:usize,divisor:Opt
     let stream=dev.cuda_stream();
     let mut ws=workspace_ensure(&dev,bytes,&stream)?;
     let (scratch,_sg)=ws.ptr_mut();
-    let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+    let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
     let (ki,pi,hi,si)=(rank as i32,padded as i32,hidden as i32,streams as i32);
     let mut shape=r.dims().to_vec();*shape.last_mut().unwrap()=hidden;
     macro_rules! run {($t:ty)=>{{
@@ -401,9 +401,9 @@ pub(super) fn fused(q:&QTensor,k:&QTensor,v:Option<&QTensor>,xs:&Tensor,act:Opti
     let stream=dev.cuda_stream();
     let mut ws=workspace_ensure(&dev,scratch_bytes,&stream)?;
     let (scratch,_sg)=ws.ptr_mut();
-    let (qp,_qg)=q.device_ptr_with_guard(&stream)?;
-    let (kp,_kg)=k.device_ptr_with_guard(&stream)?;
-    let (vp,_vg)=vw.device_ptr_with_guard(&stream)?;
+    let (qp,_qg)=q.device_ptr_with_guard(&stream)?; let qp=qp as usize as u64;
+    let (kp,_kg)=k.device_ptr_with_guard(&stream)?; let kp=kp as usize as u64;
+    let (vp,_vg)=vw.device_ptr_with_guard(&stream)?; let vp=vp as usize as u64;
     let (ci,pi,qi,ki,vi,si)=(columns as i32,padded as i32,nq as i32,nk as i32,nv as i32,(padded/32) as i32);
     let activation=act.unwrap_or(0);
     macro_rules! run {($t:ty)=>{{
@@ -488,7 +488,7 @@ pub(crate) fn indexed(w:&QTensor,x:&Tensor,ids:&Tensor)->Result<Tensor>{
     let (Storage::Cuda(st),Storage::Cuda(is))=(&*st,&*is)else{candle_core::bail!("DKR indexed storage");};
     let stream=dev.cuda_stream();
     let mut ws=workspace_ensure(&dev,scratch_bytes,&stream)?;
-    let (scratch,_sg)=ws.ptr_mut();let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+    let (scratch,_sg)=ws.ptr_mut();let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
     let (ip,_ig)=slice_ptr_on_stream(is.as_cuda_slice::<u32>()?,il.start_offset(),&stream);
     let (ni,ki,bi,ti,pi,ri,ei)=(n as i32,k as i32,batch as i32,topk as i32,padded as i32,input_routes as i32,e as i32);
     let mut out=unsafe{dev.alloc::<f32>(count)?};
@@ -688,8 +688,8 @@ pub(crate) unsafe fn fused_moe_decode_raw(g:&QTensor,u:&QTensor,w:&QTensor,x:&Te
     let (xs,xl)=x.storage_and_layout();
     let Storage::Cuda(xs)=&*xs else{candle_core::bail!("DKR MoE CUDA tensors");};
     let stream=dev.cuda_stream();
-    let (gw,_gg)=g.device_ptr_with_guard(&stream)?;let (uw,_ug)=u.device_ptr_with_guard(&stream)?;
-    let (dw,_dg)=w.device_ptr_with_guard(&stream)?;
+    let (gw,_gg)=g.device_ptr_with_guard(&stream)?; let gw=gw as usize as u64;let (uw,_ug)=u.device_ptr_with_guard(&stream)?; let uw=uw as usize as u64;
+    let (dw,_dg)=w.device_ptr_with_guard(&stream)?; let dw=dw as usize as u64;
     let prefetch=b<=2&&prefers_weight_prefetch(dev);
     let (gm,gs)=decode_mode(prefetch,b==1&&gb.saturating_mul(2)>info.l2_bytes,gp,gw|uw,true,info.smem_optin);
     let (dm,ds)=decode_mode(prefetch,b==1&&db>info.l2_bytes,dp,dw,false,info.smem_optin);
@@ -699,13 +699,14 @@ pub(crate) unsafe fn fused_moe_decode_raw(g:&QTensor,u:&QTensor,w:&QTensor,x:&Te
     let (mid,_mg)=slice_ptr_mut_on_stream(&mut fws.slice,0,&stream);
     let (bi,ti,ei,ki,ni,kpi,npi)=(b as i32,t as i32,e as i32,k as i32,n as i32,kp as i32,np as i32);
     let mut out=dev.alloc_zeros::<f32>(out_count)?;
+    macro_rules! launch{($plan:expr,$($arg:expr),+)=>{unsafe{$plan.with_prevalidated_launch(|fun,cfg|{
+    let mut b=stream.launch_builder(fun);$(b.arg(&$arg);)+ b.launch(cfg)?;Ok(())
+    })}.map_err(|e|candle_core::Error::msg(e.to_string()))?}}
     macro_rules! run{($t:ty)=>{{
         let (xp,_xg)=slice_ptr_on_stream(xs.as_cuda_slice::<$t>()?,xl.start_offset(),&stream);
         let (op,_og)=slice_ptr_mut_on_stream(&mut out,0,&stream);
         DECODE.with(|cache|cache.borrow_mut().with_plan(key,x.device(),||decode_plans(key,x.device()),|p|{
-            macro_rules! launch{($plan:expr,$($arg:expr),+)=>{unsafe{$plan.with_prevalidated_launch(|fun,cfg|{
-                let mut b=stream.launch_builder(fun);$(b.arg(&$arg);)+ b.launch(cfg)?;Ok(())
-            })}.map_err(|e|candle_core::Error::msg(e.to_string()))?}}
+
             launch!(p.q1,xp,q,ki,kpi);
             launch!(p.gate,gw,uw,q,ip,mid,ni,ki,bi,ti,kpi,act,ei);
             launch!(p.q2,mid,q,ni,npi);
@@ -834,8 +835,8 @@ pub(crate) fn lora_projection(w:&QTensor,up:Option<&QTensor>,xs:&Tensor,ids:&can
     encode_rows(xs,&mut ws.slice,dev)?;
     let stream=dev.cuda_stream();
     let (q,_qg)=slice_ptr_on_stream(&ws.slice,0,&stream);
-    let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
-    let (up_ptr,_ug)=up.unwrap_or(w).device_ptr_with_guard(&stream)?;
+    let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
+    let (up_ptr,_ug)=up.unwrap_or(w).device_ptr_with_guard(&stream)?; let up_ptr=up_ptr as usize as u64;
     let (ip,_ig)=slice_ptr_on_stream(ids,0,&stream);
     let key=LoraKey{fmt,dt:xs.dtype(),e,n,k,b:batch,t:topk,padded,packed,gate:up.is_some()};
     let (ni,ki,bi,ti,ei,pi)=(n as i32,k as i32,batch as i32,topk as i32,e as i32,padded as i32);
@@ -889,7 +890,7 @@ pub(super) fn mixed_pair(w:&QTensor,dense:&Tensor,xs:&Tensor,prefetch:bool)->Res
     let xs=xs.contiguous()?;let (xs_storage,xl)=xs.storage_and_layout();let (ds,dl)=dense.storage_and_layout();
     let (Storage::Cuda(xst),Storage::Cuda(dst))=(&*xs_storage,&*ds)else{candle_core::bail!("DKR mixed CUDA storage");};
     let stream=dev.cuda_stream();let mut ws=workspace_ensure(dev,bytes,&stream)?;
-    let (q,_qg)=ws.ptr_mut();let (wp,_wg)=w.device_ptr_with_guard(&stream)?;
+    let (q,_qg)=ws.ptr_mut();let (wp,_wg)=w.device_ptr_with_guard(&stream)?; let wp=wp as usize as u64;
     let (ki,pi,qri,dri)=(k as i32,padded as i32,qr as i32,dr as i32);
     macro_rules! run{($t:ty)=>{{
         let (xp,_xg)=slice_ptr_on_stream(xst.as_cuda_slice::<$t>()?,xl.start_offset(),&stream);
