@@ -14,10 +14,12 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
 import dkr_r126_s3b2c5e1b_add_rms_oracle as add
+from dkr_r126_candle_native_preflight import candle_source, native_gate
 
 rms, glu, enc, mat = add.rms, add.glu, add.enc, add.mat
 require, sha = add.require, add.sha
@@ -85,6 +87,61 @@ def trace_info(log, mode):
     require(set(fields) == ({"ptx_sha256","cubin_sha256"} if mode == "cubin"
                             else {"ptx_sha256"}), "native reduce trace hashes")
     return fields
+
+
+def preflight(receipt, out):
+    # Reuse the production receipt verifier, rather than selecting a loose PTX.
+    metadata=out/"cargo-metadata.json"
+    with metadata.open("wb") as stream:
+        subprocess.run(["cargo","metadata","--offline","--locked","--format-version","1",
+                        "--no-default-features","--features",
+                        "mistralrs-core/dkr-sm61-cubin-qualified,mistralrs-core/dkr-static-closure-probe"],
+                       stdout=stream,check=True)
+    root, verifier=candle_source(metadata)
+    obj, native_env=native_gate(receipt,verifier)
+    index=Path(native_env["DKR_EMBED_CUBIN_DIR"])/"manifest.json"
+    raw=index.read_bytes()
+    require(sha(raw)==obj["cubin_manifest_sha256"],"native CUBIN manifest drift")
+    rec=json.loads(raw)["families"]["reduce"]
+    ptx=Path(native_env["DKR_EMBED_NATIVE_DIR"])/"reduce/reduce.ptx"
+    cubin=Path(native_env["DKR_EMBED_CUBIN_DIR"])/"cubins/reduce.cubin"
+    require(rec["target_cc"]==61 and sha(ptx.read_bytes())==rec["ptx_sha256"]
+            and sha(cubin.read_bytes())==rec["cubin_sha256"],"native reduce artifact drift")
+    entry(ptx.read_text())
+    return root,native_env,dict(receipt_sha256=sha(receipt.read_bytes()),
+             catalogue_sha256=obj["catalogue_sha256"], manifest_sha256=sha(raw),
+             ptx_sha256=rec["ptx_sha256"],cubin_sha256=rec["cubin_sha256"])
+
+
+def build_example(scope, native_env, out):
+    _,_,info=enc.admitted(scope)
+    env=dict(os.environ)
+    env.update(native_env)
+    env.update(DKR_EMBED_TYPED_DIR=str(scope),DKR_REQUIRE_MATH_POLICY_BUILD="1",
+               CUDA_COMPUTE_CAP="61",CARGO_INCREMENTAL="0",
+               CARGO_PROFILE_RELEASE_DEBUG="0",CARGO_PROFILE_RELEASE_STRIP="debuginfo")
+    env.setdefault("CARGO_BUILD_JOBS","1")
+    cmd=["cargo","build","--offline","--locked","--release","-p","mistralrs-core",
+         "--no-default-features","--features","dkr-sm61-cubin-qualified,dkr-static-closure-probe",
+         "--example","dkr_r126_s3b2c5e1c_native_rms","--message-format=json-render-diagnostics"]
+    print(PREFIX+"RUST_BUILD=START",flush=True)
+    binaries=set()
+    with (out/"cargo-build.jsonl").open("w") as log:
+        proc=subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,text=True)
+        for line in proc.stdout:
+            log.write(line)
+            event=json.loads(line)
+            if event.get("reason")=="compiler-message":
+                sys.stderr.write(event["message"].get("rendered") or "")
+            if (event.get("reason")=="compiler-artifact" and event.get("executable")
+                and event["target"]["name"]=="dkr_r126_s3b2c5e1c_native_rms"
+                and "example" in event["target"]["kind"]):
+                binaries.add(Path(event["executable"]).resolve(strict=True))
+        require(proc.wait()==0,"Rust example build failed")
+    require(len(binaries)==1,"Rust example executable not uniquely resolved")
+    print(PREFIX+"RUST_BUILD=PASS",flush=True)
+    return binaries.pop(),dict(scope_id=info["scope_id"],receipt_sha256=info["receipt_sha256"],
+                              command=cmd)
 
 
 def checkout(explicit):
@@ -181,20 +238,25 @@ def self_test():
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test",action="store_true")
-    for n in ("binary","candle-source","previous-report","output"):
+    for n in ("binary","scope","native-receipt","candle-source","previous-report","output"):
         parser.add_argument("--"+n,type=Path)
     args=parser.parse_args()
     if args.self_test:
         self_test()
         return 0
-    require(args.binary and args.previous_report and args.output,"missing arguments")
+    require(args.native_receipt and args.previous_report and args.output and
+            (args.binary or args.scope),"missing receipt/report/output and binary or scope")
     require(not any(os.environ.get(v) for v in ("NVCC_PREPEND_FLAGS","NVCC_APPEND_FLAGS")),
             "external compiler flags")
-    binary=args.binary.resolve(strict=True)
+    binary=args.binary.resolve(strict=True) if args.binary else None
+    scope=args.scope.resolve(strict=True) if args.scope else None
+    receipt=args.native_receipt.resolve(strict=True)
     prev=args.previous_report.resolve(strict=True)
     out=args.output.resolve()
     require(not out.exists() and not out.is_relative_to(prev.parent)
-            and not prev.is_relative_to(out) and not binary.is_relative_to(out),
+            and not prev.is_relative_to(out) and not receipt.is_relative_to(out)
+            and (binary is None or not binary.is_relative_to(out))
+            and (scope is None or (not out.is_relative_to(scope) and not scope.is_relative_to(out))),
             "output must be new and separate from previous evidence")
     raw=prev.read_bytes()
     require(sha(raw)==PREVIOUS_SHA,"1B report digest mismatch")
@@ -207,16 +269,24 @@ def main():
     nvcc=glu.run(["nvcc","--version"]).decode()
     ptxas=glu.run(["ptxas","--version"]).decode()
     require(nvcc==old["nvcc"] and ptxas==old["ptxas"],"compiler drift")
-    repo=checkout(args.candle_source)
     out.mkdir(parents=True,exist_ok=False)
     report=dict(schema="DKR-R126-S3B2C5E1C-NATIVE-RMS-V1",status="INCOMPLETE",
-                previous_report_sha256=PREVIOUS_SHA, binary_sha256=sha(binary.read_bytes()),
+                previous_report_sha256=PREVIOUS_SHA,
                 nvcc=nvcc,ptxas=ptxas,builds={},native={},cases=[],
                 formal_error_bound=False, model_attribution=False,
                 source_policy_provenance=False)
     path=out/"report.json"
     def save():
         path.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
+    save()
+    root,native_env,expected=preflight(receipt,out)
+    report["native_receipt"]=expected
+    repo=checkout(args.candle_source or root)
+    if binary is None:
+        binary,build=build_example(scope,native_env,out)
+        report["rust_build"]=build
+    report["binary_sha256"]=sha(binary.read_bytes())
+    report["binary_path"]=str(binary)
     save()
     inp=out/"fixtures"
     inp.mkdir()
@@ -241,12 +311,14 @@ def main():
         trace=log.read_text()
         require(f"{PREFIX}CANDLE_API=PASS mode={mode} cases={len(specs)} repeat_exact=true" in trace,
                 "native API completion marker missing")
-        report["native"][name]=dict(trace_info(trace,mode),log_sha256=sha(log.read_bytes()))
+        hashes=trace_info(trace,mode)
+        require(all(expected[k]==v for k,v in hashes.items()),"loaded image differs from native receipt: "+mode)
+        report["native"][name]=dict(hashes,log_sha256=sha(log.read_bytes()))
         save()
     require(report["native"][API[0]]["ptx_sha256"]==report["native"][API[1]]["ptx_sha256"],
             "native PTX identity drift between modes")
     require(sha(binary.read_bytes())==report["binary_sha256"],"binary changed")
-    print(PREFIX+"NATIVE_TRACE=VERIFIED modes=2 same_ptx_identity=true",flush=True)
+    print(PREFIX+"NATIVE_TRACE=VERIFIED modes=2 same_ptx_identity=true receipt_match=true",flush=True)
     src,source=export_source(repo,out/"source")
     report["source"]=source
     images={}
@@ -254,7 +326,7 @@ def main():
         print("BUILD",name,flush=True)
         ptx,cubin,info=glu.compile_image(out,src,name,FLAGS+enc.math_flags(fast),out/"compile.log")
         images[name]=(cubin,entry(ptx.read_text()))
-        report["builds"][name]=info
+        report["builds"][name]=dict(info,admitted_image_exact=all(info[k]==expected[k] for k in ("ptx_sha256","cubin_sha256")))
         save()
     driver=Driver()
     try:
@@ -289,6 +361,7 @@ def main():
     interval_pass=all(v["interval_exceeded"]==0 for c in cases for v in c["reference"].values())
     control_effect=not exact(*CONTROLS)
     report.update(status="COMPLETE",native_cubin_ptx_exact=native_exact,
+                  source_policy_provenance=any(v["admitted_image_exact"] for v in report["builds"].values()),
                   native_matches_source_fast=fast_exact,native_matches_source_standard=standard_exact,
                   source_math_effect=control_effect,scalar_interval_pass=interval_pass,
                   repeat_exact=True,profiles=2,
