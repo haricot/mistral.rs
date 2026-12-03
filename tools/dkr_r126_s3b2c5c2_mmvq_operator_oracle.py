@@ -68,16 +68,29 @@ def historical_plain(ptx,fmt):
 def historical_prefetch(ptx,fmt):
     require(re.search(r"\.target\s+sm_61(?:[\s,]|$)",ptx) and
             re.search(r"\.address_size\s+64\b",ptx),"historical prefetch PTX target")
+    require(fmt in FORMATS,"unknown prefetch format")
+    # NVCC can emit internal-linkage template function-pointer encodings
+    # which the host c++filt cannot demangle. Match the Itanium template
+    # prefix directly: T=half, qk=256, qi=32, Weight, vdr=2/1.
+    weight="block_"+fmt[:-1]+"K"
+    dot="vec_dot_"+fmt[:-1]+"K_q8_1"
+    vdr=2 if fmt=="q4_k" else 1
+    prefix=re.compile(r"^_Z13mmvq_prefetchI(?:6__half|4half)Li256ELi32E"+
+                      str(len(weight))+re.escape(weight)+r"Li"+str(vdr)+r"E")
     names=[]
-    for symbol,args in re.findall(r"\.entry\s+(\w+)\s*\(([^)]*)\)",ptx,re.S):
-        if "mmvq_prefetch" not in symbol or "projected" in symbol:
+    candidates=[]
+    # PTX identifiers may also contain '$' and '.', not just word chars.
+    for symbol,args in re.findall(r"\.entry\s+([A-Za-z_$][\w$.]*)\s*\(([^)]*)\)",ptx,re.S):
+        if not symbol.startswith("_Z13mmvq_prefetchI"):
             continue
-        name=glu.run(["c++filt",symbol]).decode().strip()
-        if re.search(r"\bmmvq_prefetch<\s*(?:__half|half)\s*,",name) and \
-                re.search(r"\bblock_"+fmt[:-1]+"K\b",name):
-            require(mat.param_sizes(args)==[8,8,8,4],"historical prefetch ABI")
-            names.append(symbol)
-    require(len(names)==1,"historical prefetch F16 entry ambiguous: "+fmt+" "+str(names))
+        candidates.append(symbol)
+        match=prefix.match(symbol)
+        if not match or dot not in symbol[match.end():]:
+            continue
+        require(mat.param_sizes(args)==[8,8,8,4],"historical prefetch ABI: "+symbol)
+        names.append(symbol)
+    require(len(names)==1,"historical prefetch F16 entry ambiguous: "+fmt+" "+
+            repr(names)+"; direct candidates="+repr(candidates))
     return {"prefetch":names[0]}
 
 
@@ -238,6 +251,31 @@ def self_test():
         require(reference_metrics(struct.pack("<e",64),ref)["tolerance_exceeded"]==1,"bad dot refused")
         require(len(decode_block(fmt,mat.packed_weights(fmt,1,256)))==256,"block decode")
     require(block(1)==[32,8,1] and block(2)==[32,4,1] and block(8)==[32,2,1],"geometry")
+    # Synthetic PTX uses the native template prefix; no c++filt dependency.
+    target=".version 8.0\n.target sm_61\n.address_size 64\n"
+    params=".param .u64 w,.param .u64 x,.param .u64 y,.param .u32 k"
+    def entry(symbol,parameters=params):
+        return ".visible .entry "+symbol+"("+parameters+") {}\n"
+    q4="_Z13mmvq_prefetchI6__halfLi256ELi32E10block_q4_KLi2EXadL_ZL17vec_dot_q4_K_q8_1PKvPK10block_q8_1RKiEEEvPKT2_S6_PT_i"
+    q6="_Z13mmvq_prefetchI6__halfLi256ELi32E10block_q6_KLi1EXadL_ZL17vec_dot_q6_K_q8_1PKvPK10block_q8_1RKiEEEvPKT2_S6_PT_i"
+    # Include other output types and projected kernels as distractors.
+    distractors=entry(q4.replace("6__half","f",1))+entry(q4.replace("13mmvq_prefetch","23mmvq_prefetch_projected",1))
+    ptx=target+entry(q4)+entry(q6)+distractors
+    require(historical_prefetch(ptx,"q4_k")=={"prefetch":q4},"Q4_K prefetch symbol")
+    require(historical_prefetch(ptx,"q6_k")=={"prefetch":q6},"Q6_K prefetch symbol")
+    opaque=q4.replace("ZL17vec_dot","ZL30__nv$vec_dot",1)
+    require(historical_prefetch(target+entry(opaque),"q4_k")=={"prefetch":opaque},
+            "NVCC-style opaque identifier")
+    for bad in (target+entry(q4.replace("Li2E","Li1E",1)),
+                target+entry(q4.replace("vec_dot_q4_K","vec_dot_q6_K",1)),
+                target+entry(q4,params.replace(".u64",".u32",1)),
+                ptx+entry(opaque)):
+        try:
+            historical_prefetch(bad,"q4_k")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("invalid or ambiguous historical prefetch accepted")
     print("DKR_R126_S3B2C5C2_SELF_TEST=PASS gpu=false")
 
 
