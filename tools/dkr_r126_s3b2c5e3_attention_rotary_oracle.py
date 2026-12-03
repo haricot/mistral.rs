@@ -577,7 +577,10 @@ def run_prep(driver,funcs,rows,images,save_case):
 def run_attention(driver,funcs,rows,images,save_case):
     merge_name="dkr_flashinfer_merge_f16_d128"
     merge=rows[merge_name]
-    for name,row in rows.items():
+    direct_outputs={}
+    # Direct cases first, then split-KV. Keep raw F16 direct results for
+    # the explicit paired comparison (not an exactness gate: partial rounding).
+    for name,row in sorted(rows.items(),key=lambda item:(item[0].endswith("_partition"),item[0])):
         if row["family"]!="decode":
             continue
         m=re.fullmatch(r"dkr_flashinfer_decode_g(\d+)_w([01])_s([01])_(direct|partition)",name)
@@ -597,9 +600,20 @@ def run_attention(driver,funcs,rows,images,save_case):
                 references=refs,comparisons=metrics_pairs(out),baseline_exact=baseline,
                 interval_pass=all(r["interval_exceeded"]==0 for r in refs.values()),
                 source_math_effect=result[B]!=result[S])
+            case_key=(g,w,s,n,pattern,padded)
+            if not partition:
+                direct_outputs[case_key]=(out,record["input_sha256"][:6])
             if partition:
                 lse={v:float_metrics(ys[1],case["lse"]) for v,ys in result.items()}
                 record["lse_reference"]=lse
+                record["lse_comparisons"]={}
+                for a,c in PAIRS:
+                    va=struct.unpack("<"+"f"*(len(result[a][1])//4),result[a][1])
+                    vb=struct.unpack("<"+"f"*(len(result[c][1])//4),result[c][1])
+                    record["lse_comparisons"][a+"__"+c]=dict(exact=result[a][1]==result[c][1],
+                        elements=len(va),different_words=sum(result[a][1][i:i+4]!=result[c][1][i:i+4]
+                            for i in range(0,len(result[a][1]),4)),
+                        max_abs=max(abs(x-y) for x,y in zip(va,vb)))
                 record["interval_pass"] &= all(r["exceeded"]==0 for r in lse.values())
                 # Isolate merge math by feeding ALL variants the SAME
                 # admitted partials and LSE. Also replay each own pipeline.
@@ -632,6 +646,12 @@ def run_attention(driver,funcs,rows,images,save_case):
                     source_math_effect=fixed[B]!=fixed[S],
                     fixed_output_sha256={v:sha(y) for v,y in fixed.items()},
                     pipeline_output_sha256={v:sha(y) for v,y in pipeline.items()}))
+                if case_key in direct_outputs:
+                    direct,digests=direct_outputs[case_key]
+                    require(digests==record["input_sha256"][:6],"direct/split fixture identity drift")
+                    record["direct_vs_split"]={v:mat.compare(direct[v],pipeline[v]) for v in VARIANTS}
+                else:
+                    record["direct_vs_split"]=None
                 record["baseline_exact"] &= merge_baseline
                 record["interval_pass"] &= all(r["interval_exceeded"]==0
                     for ref in (mr,pr,mactual) for r in ref.values())
@@ -754,6 +774,9 @@ def main():
     counts={f:sum(c["family"]==f for c in cases) for f in sorted(families)}
     effects={f:sum(c["source_math_effect"] is True for c in cases if c["family"]==f) for f in sorted(families)}
     merge_effect=sum(c.get("merge",{}).get("source_math_effect",False) for c in cases)
+    paired=sum(c.get("direct_vs_split") is not None for c in cases)
+    report.update(direct_vs_split_paired_cases=paired,
+        direct_vs_split_unpaired_cases=counts["partition"]-paired)
     passed=baseline and interval
     report.update(status="COMPLETE",passed=passed,baseline_exact=baseline,diagnostic_interval_pass=interval,
                   source_policy_provenance=True,repeat_exact=True,case_counts=counts,
@@ -763,6 +786,7 @@ def main():
     print(PREFIX+"DIAGNOSTIC_INTERVAL="+("PASS" if interval else "FAIL"))
     print(PREFIX+"SOURCE_MATH_EFFECT="+json.dumps(effects))
     print(PREFIX+"MERGE_MATH_EFFECT_CASES="+str(merge_effect))
+    print(PREFIX+"DIRECT_SPLIT_PAIRED_CASES="+str(paired))
     print(PREFIX+"SOURCE_POLICY_PROVENANCE=true")
     print(PREFIX+"ORACLE="+("PASS" if passed else "FAIL")+
           f" cases={len(cases)} profiles={len(rows)} repeat_exact=true model_attribution=false")
