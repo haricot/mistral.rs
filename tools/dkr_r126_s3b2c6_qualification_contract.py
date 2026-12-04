@@ -9,6 +9,8 @@ The schema is target-neutral; the R1.26 evidence adapter pins the SM61 campaign.
 import argparse
 from collections import Counter
 import json
+import itertools
+import math
 from pathlib import Path
 import re
 
@@ -141,6 +143,64 @@ def discover(base,overrides,pins):
     return docs,receipts
 
 
+def qkv_summary(doc):
+    """C.5D.1 stores per-case Q/K/V metrics, not a top-level summary."""
+    variants=(A,B,F,D,E)
+    labels={x+"__"+y for x,y in ((A,B),(B,F),(D,E),(F,D),(B,E),(A,D))}
+    projections=("q","k","v")
+    shapes=((64,64,64),(65,33,17),(129,31,33))
+    expected={(fmt,b,k,pattern,shape,mode)
+              for fmt,b,k,pattern,shape in itertools.product(
+                  ("q4_k","q6_k"),(1,2,8),(512,768),("ordinary","constant"),shapes)
+              for mode in (("rectangular","packed","prefetch") if b==1 else ("rectangular","packed"))}
+    cases=doc["cases"]
+    def identity(c):
+        return c["format"],c["batch"],c["k"],c["pattern"],tuple(c["rows"]),c["mode"]
+    require(len(cases)==len(expected)==168 and {identity(c) for c in cases}==expected,
+            "QKV case geometry coverage")
+    def check(m,n):
+        require(type(m["elements"]) is int and m["elements"]==n and
+                type(m["different_words"]) is int and
+                0<=m["numeric_differences"]<=m["different_words"]<=n and
+                m["exact"]==(m["different_words"]==0) and
+                math.isfinite(m["max_abs"]) and m["max_abs"]>=0,
+                "QKV comparison metric")
+    for c in cases:
+        require(set(c["comparisons"])==labels and set(c["separate"])==set(projections)
+                and set(c["reference"])==set(variants) and set(c["rectangular"])==set(variants),
+                "QKV comparison coverage")
+        groups=[*c["comparisons"].values(),c["separate"],*c["rectangular"].values()]
+        for group in groups:
+            require(set(group)==set(projections),"QKV projection coverage")
+            for p,n in zip(projections,c["rows"]):
+                check(group[p],c["batch"]*n)
+        for ref in c["reference"].values():
+            require(set(ref)==set(projections),"QKV reference coverage")
+            for p,n in zip(projections,c["rows"]):
+                require(ref[p]["elements"]==c["batch"]*n and ref[p]["tolerance_exceeded"]==0,
+                        "QKV scalar reference gate")
+        require(all(c["comparisons"][label][p]["exact"] for label in (A+"__"+B,F+"__"+D,B+"__"+E)
+                    for p in projections),"QKV original parity gate")
+        require(all(c["separate"][p]["exact"] for p in projections),"QKV separate gate")
+        if c["mode"]=="packed":
+            require(all(m["exact"] for group in c["rectangular"].values() for m in group.values()),
+                    "QKV packed/rectangular gate")
+    effect=any(not c["comparisons"][B+"__"+F][p]["exact"] for c in cases for p in projections)
+    require(doc["kernel_math_effect"] is effect,"QKV math effect drift")
+    def aggregate(ms):
+        return dict(cases=len(ms),elements=sum(m["elements"] for m in ms),
+                    exact_cases=sum(m["exact"] for m in ms),
+                    different_words=sum(m["different_words"] for m in ms),
+                    numeric_differences=sum(m["numeric_differences"] for m in ms),
+                    max_abs=max(m["max_abs"] for m in ms))
+    result={}
+    for fmt,mode in itertools.product(("q4_k","q6_k"),("rectangular","packed","prefetch")):
+        subset=[c for c in cases if c["format"]==fmt and c["mode"]==mode]
+        result[fmt+"_"+mode]={label:{p:aggregate([c["comparisons"][label][p] for c in subset])
+                                     for p in projections} for label in sorted(labels)}
+    return result
+
+
 def check_quant(d,receipts,old_info,records,policies,consolidated):
     claims=[]; summaries={}
     def gate(step,*fields):
@@ -238,7 +298,9 @@ def check_quant(d,receipts,old_info,records,policies,consolidated):
         for fmt,info in doc["admitted"].items():
             ks=variants(fmt,"quant.gguf.mmvq.fused."+op+".",suffixes,"cuda.gguf_mmvq_fused."+op+".")
             add(step,info,ks,source_build(doc if step=="5D1" else d["5D1"],fmt))
-        summaries[step]=dict(kernel_math_effect=doc["kernel_math_effect"],summary=doc["summary"])
+        summaries[step]=dict(kernel_math_effect=doc["kernel_math_effect"],
+                             summary=qkv_summary(doc) if step=="5D1" else doc["summary"],
+                             summary_origin="per_case_qkv" if step=="5D1" else "original_report")
     for step,doc in d.items():
         if "nvcc" in doc:
             require(all(doc[k]==consolidated[k] for k in ("nvcc","ptxas")),"quant compiler drift: "+step)
@@ -331,7 +393,36 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid projection accepted")
-    print(PREFIX+"SELF_TEST=PASS target_neutral=true negative_cases=5 neighbour_inheritance=false gpu=false")
+    # Reproduce the original 5D1 schema (no top-level summary).
+    def metric(n):
+        return dict(elements=n,different_words=0,numeric_differences=0,exact=True,max_abs=0.)
+    qcases=[]
+    for fmt,b,k,pattern,shape in itertools.product(
+            ("q4_k","q6_k"),(1,2,8),(512,768),("ordinary","constant"),
+            ((64,64,64),(65,33,17),(129,31,33))):
+        for mode in (("rectangular","packed","prefetch") if b==1 else ("rectangular","packed")):
+            def group():
+                return {p:metric(b*n) for p,n in zip(("q","k","v"),shape)}
+            qcases.append(dict(format=fmt,batch=b,k=k,pattern=pattern,rows=shape,mode=mode,
+                comparisons={x+"__"+y:group() for x,y in ((A,B),(B,F),(D,E),(F,D),(B,E),(A,D))},
+                separate=group(),rectangular={v:group() for v in (A,B,F,D,E)},
+                reference={v:{p:dict(elements=b*n,tolerance_exceeded=0)
+                             for p,n in zip(("q","k","v"),shape)} for v in (A,B,F,D,E)}))
+    qdoc=dict(cases=qcases,kernel_math_effect=False)
+    summary=qkv_summary(qdoc)
+    require(len(summary)==6 and sum(s[A+"__"+B]["q"]["cases"] for s in summary.values())==168,
+            "QKV derived summary coverage")
+    broken=deepcopy(qdoc)
+    broken["cases"][0]["comparisons"][A+"__"+B].pop("v")
+    for invalid in (dict(qdoc,cases=qcases[:-1]+[qcases[0]]),broken,
+                    dict(qdoc,kernel_math_effect=True)):
+        try:
+            qkv_summary(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid QKV evidence accepted")
+    print(PREFIX+"SELF_TEST=PASS target_neutral=true negative_cases=8 neighbour_inheritance=false qkv_derived_summary=true gpu=false")
 
 
 def mapping(items,cast):
