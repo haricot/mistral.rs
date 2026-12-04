@@ -110,13 +110,81 @@ def project(candidate,candidate_sha,records,policies,receipt,math_sha):
         alternate_policy_allowed=False,production_dispatch_qualified=False)
 
 
+def self_test():
+    from copy import deepcopy
+    cc=80
+    p=("a"*64,"b"*64)
+    h="c"*64
+    math_sha="d"*64
+    receipt=dict(device_cc=cc,scope_id="e"*64,profile_count=2)
+    math=dict(fast_math=False,fmad=True,ftz=False,prec_div=True,prec_sqrt=True)
+    records={}
+    profiles=[]
+    for name in ("a","b"):
+        key=("op."+name,"impl."+name,cc)
+        row=dict(operation=key[0],implementation_id=key[1],target_cc=cc,entry=name,
+                 sha256=p[0],cubin_sha256=p[1])
+        records[key]=(None,row)
+        profiles.append(dict(operation=key[0],implementation_id=key[1],target_cc=cc,
+            entry=name,ptx_sha256=p[0],cubin_sha256=p[1],math_policy=math,
+            manifest_row_sha256=policy.digest(policy.encoded(row)),
+            state="PROVENANCE_ONLY",evidence=[],alternate_policy_allowed=False,
+            production_dispatch_qualified=False))
+    profiles[0]["state"]="OPERATOR_EVIDENCE"
+    profiles[0]["evidence"]=[dict(identity=["op.a","impl.a",cc],ptx_sha256=p[0],cubin_sha256=p[1],
+        evidence_sha256=h,state="OPERATOR_EVIDENCE",exact_source_reconstruction=False,reason="synthetic")]
+    candidate=dict(schema=CANDIDATE_SCHEMA,status="CANDIDATE_COMPLETE",target_cc=cc,
+        scope_id=receipt["scope_id"],math_policy_receipt_sha256=math_sha,image_pairs=1,policy_changes=0,
+        profiles=profiles,evidence={h:dict(status="PINNED")},
+        profile_counts=dict(OPERATOR_EVIDENCE=1,PROVENANCE_ONLY=1))
+    for flag in ("alternate_policy_allowed","compilation","embedded_in_production","formal_error_bound",
+                 "full_scope_qualified","gpu","model_attribution","per_kernel_policy_qualified",
+                 "performance_qualified","production_dispatch_qualified"):
+        candidate[flag]=False
+    policies={p:dict(math_policy=math)}
+    def verify(doc):
+        return project(doc,"f"*64,records,policies,receipt,math_sha)
+    result=verify(candidate)
+    require([r["state"] for r in result["profiles"]]==["OPERATOR_EVIDENCE","PROVENANCE_ONLY"],
+            "neighbour inheritance")
+    require(result["profiles"][0]["evidence"][0]["exact_source_reconstruction"] is False,
+            "reconstruction flag lost")
+    bad=[]
+    for mutate in (
+        lambda d:d["profiles"][0].update(manifest_row_sha256="0"*64),
+        lambda d:d["profiles"][1].update(state="OPERATOR_EVIDENCE"),
+        lambda d:d["profiles"][0].update(cubin_sha256="0"*64),
+        lambda d:d["profiles"][0].update(math_policy=dict(math,ftz=True)),
+        lambda d:d["evidence"][h].update(status="NEWLY_SEALED_REVIEW_REQUIRED"),
+        lambda d:d["profiles"][0]["evidence"][0].update(identity=["op.b","impl.b",cc]),
+        lambda d:d["profiles"].pop(),
+        lambda d:d.update(production_dispatch_qualified=True),
+    ):
+        d=deepcopy(candidate)
+        mutate(d)
+        bad.append(d)
+    for d in bad:
+        try:
+            verify(d)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid candidate accepted")
+    print(PREFIX+"SELF_TEST=PASS target_neutral=true negative_cases=8 gpu=false")
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--scope",type=Path,required=True)
-    p.add_argument("--candidate",type=Path,required=True)
-    p.add_argument("--candidate-sha256",required=True)
-    p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--self-test",action="store_true")
+    p.add_argument("--scope",type=Path)
+    p.add_argument("--candidate",type=Path)
+    p.add_argument("--candidate-sha256")
+    p.add_argument("--output",type=Path)
     a=p.parse_args()
+    if a.self_test:
+        self_test()
+        return
+    require(all((a.scope,a.candidate,a.candidate_sha256,a.output)),"missing scope/candidate/hash/output")
     root,records,manifests=scope.inventory(a.scope)
     out=a.output.resolve()
     require(not out.exists() and not out.is_relative_to(root) and not root.is_relative_to(out),
