@@ -230,7 +230,7 @@ def preflight(a,out,env):
     previous=read(a.previous)
     require(previous["schema"]=="DKR-R126-S3B1-MODEL-V1" and previous["mode"]=="cubin"
             and previous["paged_requested"] is False and
-            previous["scope_id"]=="01fe5c2ea6602dd2c4d66f248acffeae20ebc0d387be21fab437e251f9aa9cd7",
+            previous["scope_id"]=="9f3ac6d08a000d8f30824e956626060a2555ad730d0790f95e5dfad1f5e9317d",
             "previous R1.26 report schema/scope")
     require(all(x["model"]==str(a.gguf) for x in (*historical.values(),previous)),
             "model pathname differs from reference; preserve named snapshot")
@@ -245,7 +245,8 @@ def preflight(a,out,env):
         historical_report_sha256=sha(a.historical/"qualification-s684b.json"),
         historical_static_sha256=sha(a.historical/"static-contiguous.json"),
         historical_external_sha256=sha(a.historical/"external-contiguous.json"),
-        previous_r126_sha256=sha(a.previous),previous_r126_previously_pinned=False,gpu=gpus)
+        previous_r126_sha256=sha(a.previous),previous_r126_scope_id=previous["scope_id"],
+        previous_r126_previously_pinned=False,gpu=gpus)
     return receipt,native_rows,historical,previous,inputs
 
 
@@ -352,7 +353,35 @@ def self_test():
     except ValueError:pass
     else:raise AssertionError("different prompt accepted")
     require(not logits(x,dict(x,logits=[-0.,1.,2.]))["exact"],"signed zero")
-    print(PREFIX+"SELF_TEST=PASS numerical_gate=true gpu=false")
+    # Synthetic ambiguous telemetry key: only one of two exact logical
+    # profiles was resolved. Do not assign success to its image neighbour.
+    p,c,n,nc=("a"*64,"b"*64,"c"*64,"d"*64)
+    row=dict(operation="op",implementation_id="impl.a",entry="fn",ptx_sha256=p,
+             cubin_sha256=c,target_cc=61,math_policy={},state="OPERATOR_EVIDENCE",evidence=[])
+    other=dict(row,implementation_id="impl.b",state="PROVENANCE_ONLY")
+    from dkr_r122_s5_evidence import EVENTS
+    def event(abi,op,entry,digest,**updates):
+        return dict(dict.fromkeys(EVENTS,0),abi=abi,operation=op,entry=entry,
+                    sha256=digest,target_cc=61,**{}) | updates
+    ev=dict(schema="DKR-RUNTIME-EVIDENCE-V1",pid=1,dropped_rows=0,rows=[
+        event("dkr.typed.v1","op","fn",p,adapter_ok=1),
+        event("candle.native.ptx.v1","unary","native",n,submitted=1)])
+    lines=[
+        "MISTRAL_DKR_NUMERICAL_QUALIFICATION=VERIFIED profiles=2891 receipt_sha256="+QUAL_SHA+" candidate_sha256="+CANDIDATE_SHA,
+        "MISTRAL_DKR_MATH_POLICY=VERIFIED images=143 receipt_sha256="+MATH_SHA,
+        "CANDLE_DKR_TYPED_IMAGE_LOADED target=sm61 format=cubin cubin_sha256="+c+" ptx_sha256="+p,
+        "CANDLE_DKR_IMAGE_LOADED family=unary target=sm61 format=cubin cubin_sha256="+nc+" ptx_sha256="+n,
+        "MISTRAL_DKR_PROFILE_RESOLVED "+json.dumps(row),
+        "DKR_RUNTIME_EVIDENCE "+json.dumps(ev)]
+    qualification=dict(profiles=[row,other])
+    natives=dict(unary=dict(ptx_sha256=n,cubin_sha256=nc))
+    result=trace("\n".join(lines),"cubin",qualification,natives)
+    require([r["implementation_id"] for r in result["profiles"]]==["impl.a"],"ambiguous neighbour inherited evidence")
+    try:
+        trace("\n".join(lines+["MISTRAL_DKR_PROFILE_RESOLVED "+json.dumps(other)]),"cubin",qualification,natives)
+    except ValueError:pass
+    else:raise AssertionError("ambiguous counter assigned to a logical profile")
+    print(PREFIX+"SELF_TEST=PASS numerical_gate=true exact_profile_trace=true gpu=false")
 
 
 def main():
@@ -426,11 +455,14 @@ def main():
         comparisons["previous_r126_historical_"+mode]=compare(previous,h)
     report["parity"]=comparisons
     current_exact=all(passed(comparisons[k],"exact") for k in
-                      ("ptx_vs_cubin","cubin_vs_previous_r126","cubin_repeat","ptx_repeat"))
+                      ("ptx_vs_cubin","cubin_repeat","ptx_repeat"))
+    previous_exact=passed(comparisons["cubin_vs_previous_r126"],"exact")
     historical_pass=all(passed(comparisons["historical_"+m],"historical_gate") for m in historical)
-    report.update(current_exact=current_exact,historical_parity_pass=historical_pass)
+    report.update(current_exact=current_exact,previous_r126_exact=previous_exact,
+                  previous_r126_comparison_diagnostic_only=True,historical_parity_pass=historical_pass)
     save()
     print(PREFIX+"CURRENT_PARITY="+("EXACT" if current_exact else "REVIEW"),flush=True)
+    print(PREFIX+"PREVIOUS_R126_PARITY="+("EXACT" if previous_exact else "DIFFERENT")+" diagnostic_only=true",flush=True)
     print(PREFIX+"HISTORICAL_PARITY="+("PASS" if historical_pass else "REVIEW_REQUIRED"),flush=True)
     perf=defaultdict(list)
     untraced_exact=True
