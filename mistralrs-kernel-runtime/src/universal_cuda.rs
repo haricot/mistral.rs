@@ -229,6 +229,19 @@ impl PreparedKernel {
             .into_cuda_function();
         let evidence=telemetry::handle(TYPED_ABI,&module.manifest.operation,&module.manifest.entry,&module.manifest.sha256,module.manifest.target_cc);
         evidence.record(Event::Resolved);
+        // Trace the exact logical identity once at resolution, not on the
+        // launch path. The historical telemetry key can be shared by two
+        // ABI profiles using the same physical entry point.
+        if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+            eprintln!("MISTRAL_DKR_PROFILE_RESOLVED {}", serde_json::json!({
+                "operation": &module.manifest.operation,
+                "implementation_id": &module.manifest.implementation_id,
+                "entry": &module.manifest.entry,
+                "ptx_sha256": &module.manifest.sha256,
+                "cubin_sha256": &module.manifest.cubin_sha256,
+                "target_cc": module.manifest.target_cc,
+            }));
+        }
         Ok(Self {
             manifest: module.manifest.clone(),
             function,
