@@ -13,6 +13,9 @@ mod model_scope;
 #[allow(dead_code)]
 #[path = "src/math_policy.rs"]
 mod math_policy;
+#[allow(dead_code)]
+#[path = "src/numerical_qualification.rs"]
+mod numerical_qualification;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -24,6 +27,16 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=src/universal.rs");
     println!("cargo:rerun-if-changed=src/model_scope.rs");
     println!("cargo:rerun-if-changed=src/math_policy.rs");
+    println!("cargo:rerun-if-changed=src/numerical_qualification.rs");
+    const QUALIFICATION_ENV: &str = "DKR_EMBED_QUALIFICATION_FILE";
+    const QUALIFICATION_HASH_ENV: &str = "DKR_EMBED_QUALIFICATION_SHA256";
+    println!("cargo:rerun-if-env-changed={QUALIFICATION_ENV}");
+    println!("cargo:rerun-if-env-changed={QUALIFICATION_HASH_ENV}");
+    let qualification_input = match (env::var_os(QUALIFICATION_ENV), env::var(QUALIFICATION_HASH_ENV)) {
+        (None, Err(env::VarError::NotPresent)) => None,
+        (Some(path), Ok(hash)) => Some((PathBuf::from(path), hash)),
+        _ => anyhow::bail!("qualification file and expected SHA-256 must be supplied together"),
+    };
     const REQUIRE_POLICY: &str = "DKR_REQUIRE_MATH_POLICY_BUILD";
     println!("cargo:rerun-if-env-changed={REQUIRE_POLICY}");
     let require_policy = match env::var(REQUIRE_POLICY) {
@@ -40,10 +53,14 @@ fn main() -> Result<()> {
     let mut scope_literal = "None".into();
     let mut policy_literal = String::from("None");
     let mut policy_digest_literal = String::from("None");
+    let mut qualification_literal = String::from("None");
+    let mut qualification_digest_literal = String::from("None");
     if let Some(root) = env::var_os(EMBED_ENV) {
         let root = PathBuf::from(root).canonicalize()?;
         root_literal = format!("Some({:?})", root.to_str().unwrap());
         let catalog = KernelCatalog::discover(&root)?;
+        let mut verified_math = None;
+        let mut verified_scope = None;
         if let Some((receipt, raw)) = math_policy::read(&root)? {
             receipt.verify_catalog(&catalog)?;
             println!("cargo:rerun-if-changed={}", root.join(math_policy::FILENAME).display());
@@ -53,6 +70,7 @@ fn main() -> Result<()> {
             let hash = digest(&raw);
             policy_digest_literal = format!("Some({hash:?})");
             println!("cargo:warning=DKR_TYPED_MATH_POLICY=VERIFIED images={} receipt_sha256={hash}", receipt.images.len());
+            verified_math = Some((receipt, hash));
         } else {
             anyhow::ensure!(!require_policy, "required math policy receipt missing");
             println!("cargo:warning=DKR_TYPED_MATH_POLICY=UNRECORDED");
@@ -62,6 +80,19 @@ fn main() -> Result<()> {
             println!("cargo:rerun-if-changed={}", scope_path.display());
             receipt.verify(&catalog)?;
             scope_literal = format!("Some({:?})", serde_json::to_string(&receipt)?);
+            verified_scope = Some(receipt);
+        }
+        if let Some((path, expected)) = &qualification_input {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let (receipt, raw) = numerical_qualification::read(path, expected)?;
+            let scope = verified_scope.as_ref().ok_or_else(|| anyhow::anyhow!("qualification requires active scope receipt"))?;
+            let (math, math_hash) = verified_math.as_ref().ok_or_else(|| anyhow::anyhow!("qualification requires MathPolicy receipt"))?;
+            receipt.verify_catalog(&catalog, scope, math, math_hash)?;
+            let copy = out.join(numerical_qualification::FILENAME);
+            fs::write(&copy, &raw)?;
+            qualification_literal = format!("Some(include_str!({copy:?}))");
+            qualification_digest_literal = format!("Some({expected:?})");
+            println!("cargo:warning=DKR_TYPED_NUMERICAL_QUALIFICATION=VERIFIED profiles={} receipt_sha256={} candidate_sha256={}", receipt.profile_count(), expected, receipt.candidate_sha256());
         }
         let mut modules = catalog.verified_modules().collect::<Vec<_>>();
         modules.sort_by_key(|m| {
@@ -106,6 +137,8 @@ fn main() -> Result<()> {
     }
     anyhow::ensure!(!require_policy || policy_literal != "None",
         "required math policy needs an embedded catalogue");
+    anyhow::ensure!(qualification_input.is_none() || qualification_literal != "None",
+        "qualification receipt needs an embedded catalogue");
     // One include per unique image, not per logical profile. Keep the
     // metadata in a compact data file instead of a giant constructor MIR.
     // The build verifier above still checks all images, ABI and scope receipt.
@@ -164,7 +197,7 @@ fn load() -> Result<KernelCatalog> {{
 "#)
     };
     fs::write(out.join("dkr_typed_embedded.rs"), format!(
-        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\npub const MATH_POLICY_RECEIPT: Option<&str> = {policy_literal};\npub const MATH_POLICY_RECEIPT_SHA256: Option<&str> = {policy_digest_literal};\n{source}\n"
+        "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\npub const MATH_POLICY_RECEIPT: Option<&str> = {policy_literal};\npub const MATH_POLICY_RECEIPT_SHA256: Option<&str> = {policy_digest_literal};\npub const NUMERICAL_QUALIFICATION_RECEIPT: Option<&str> = {qualification_literal};\npub const NUMERICAL_QUALIFICATION_RECEIPT_SHA256: Option<&str> = {qualification_digest_literal};\n{source}\n"
     ))?;
     Ok(())
 }
