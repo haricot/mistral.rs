@@ -106,7 +106,37 @@ def widths(args):
     return [64 if a["kind"]=="tensor" or a["dtype"] in ("u64","i64") else 32 for a in args]
 
 
-def select(root):
+def scope_attention_rows(records,root):
+    inventory=[]
+    for (op,impl,cc),(path,row) in sorted(records.items()):
+        if not (op.startswith("attention.") or "flashinfer" in impl.lower()
+                or "flashinfer" in row["entry"].lower()):
+            continue
+        inventory.append(dict(operation=op,implementation_id=impl,target_cc=cc,
+            entry=row["entry"],arguments=row["arguments"],block=row["block"],
+            shared_mem_bytes=row["shared_mem_bytes"],
+            manifest=str(path.relative_to(root)),artifact=row["artifact"],
+            ptx_sha256=row["sha256"],cubin_sha256=row.get("cubin_sha256")))
+    return inventory
+
+
+def missing_profiles(selected,phase):
+    missing=[]
+    if not any(n.startswith("dkr_ap_qk_pos_f16") for n in selected):
+        missing.append("indexed_f16_qk")
+    for n in ("dkr_rotary_f16","dkr_rotary_pos_f16"):
+        if n not in selected:
+            missing.append(n)
+    if phase=="full":
+        for mode in ("direct","partition"):
+            if not any(n.startswith("dkr_flashinfer_decode_") and n.endswith("_"+mode) for n in selected):
+                missing.append("flashinfer_d128_f16_plain_"+mode)
+        if "dkr_flashinfer_merge_f16_d128" not in selected:
+            missing.append("flashinfer_d128_f16_merge")
+    return missing
+
+
+def select(root,phase="full"):
     # Reuse the previously qualified exact scope and verify every image pair.
     _,_,info=enc.admitted(root)
     root,records,_=scope_tools.inventory(root)
@@ -114,11 +144,9 @@ def select(root):
     policies=policy.validate(policy.load(root,rows,61),policy.image_pairs(rows),61)
     images={}
     selected={}
-    inventory=[]
+    inventory=scope_attention_rows(records,root)
     for key,(path,row) in sorted(records.items()):
         op,impl,cc=key
-        if op.startswith(("attention.prep.","attention.flashinfer.","attention.paged.")):
-            inventory.append(dict(operation=op,implementation_id=impl))
         entry=row["entry"]
         m=re.fullmatch(r"dkr_ap_(qk|qk_pos)_f16_b(32|64|128|256|512|1024)",entry)
         rot=re.fullmatch(r"dkr_(rotary|rotary_pos)_f16",entry)
@@ -135,7 +163,7 @@ def select(root):
             expected=prep_args(kind=="rotary_pos",True)
             family="prep"
             require(row["block"]==[256,1,1] and row["shared_mem_bytes"]==0,"RoPE geometry")
-        elif dec and impl==f"cuda.flashinfer_decode.f16.plain.safe2.{op.removeprefix('attention.flashinfer.decode.')}":
+        elif phase=="full" and dec and impl==f"cuda.flashinfer_decode.f16.plain.safe2.{op.removeprefix('attention.flashinfer.decode.')}":
             g,w,s,mode=dec.groups()
             require(entry==f"dkr_flashinfer_decode_g{g}_w{w}_s{s}_{mode}","decode identity")
             require(int(g) in (1,2,3,4,5,6,7,8,16),"decode group")
@@ -144,7 +172,7 @@ def select(root):
             block=row["block"]
             require(block[0]==16 and block[1]==int(g) and math.prod(block)%32==0
                     and 0<row["shared_mem_bytes"]<=49152,"decode geometry")
-        elif op=="attention.flashinfer.merge.d128.v1" and impl=="cuda.flashinfer_merge.f16.d128.v1":
+        elif phase=="full" and op=="attention.flashinfer.merge.d128.v1" and impl=="cuda.flashinfer_merge.f16.d128.v1":
             require(entry=="dkr_flashinfer_merge_f16_d128","merge identity")
             expected=merge_args()
             family="merge"
@@ -182,11 +210,6 @@ def select(root):
         require(image["family"]==family and image["entries"].get(entry)==widths(expected),"PTX ABI mismatch")
         image["names"][entry]=entry
         selected[entry]=dict(row, pair=list(pair),family=family)
-    require(any(n.startswith("dkr_ap_qk_pos_f16") for n in selected),"no admitted indexed F16 QK profile")
-    require(all(n in selected for n in ("dkr_rotary_f16","dkr_rotary_pos_f16")),"missing admitted rotary profiles")
-    require(any(n.endswith("_direct") for n in selected),"no admitted plain F16 D128 decode")
-    require(any(n.endswith("_partition") for n in selected),"no admitted plain F16 D128 partition")
-    require("dkr_flashinfer_merge_f16_d128" in selected,"no admitted F16 D128 merge")
     return info,selected,images,inventory
 
 
@@ -680,12 +703,22 @@ def self_test():
         require(len(c["inputs"])+len(c["outputs"])+len(c["scalars"])==len(decode_args(partition)),"decode launch")
         require(c["offsets"]==([0,3,5] if partition else [0,1,2]),"split offsets")
         require(len(c["full"])==2*4*128,"decode shape")
-    print(PREFIX+"SELF_TEST=PASS gpu=false families=prep,rotary,direct,partition,merge")
+    prep={"dkr_ap_qk_pos_f16_b128","dkr_rotary_f16","dkr_rotary_pos_f16"}
+    require(not missing_profiles(prep,"prep"),"prep-only gate")
+    require(len(missing_profiles(prep,"full"))==3,"missing decode gate")
+    full=prep|{"dkr_flashinfer_decode_g2_w0_s0_direct",
+               "dkr_flashinfer_decode_g2_w0_s0_partition","dkr_flashinfer_merge_f16_d128"}
+    require(not missing_profiles(full,"full"),"full gate")
+    require(missing_profiles(full-{"dkr_flashinfer_decode_g2_w0_s0_partition"},"full")
+            ==["flashinfer_d128_f16_plain_partition"],"partition missing gate")
+    print(PREFIX+"SELF_TEST=PASS gpu=false families=prep,rotary,direct,partition,merge scope_gates=true")
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test",action="store_true")
+    parser.add_argument("--phase",choices=("inventory","prep","full"),default="full",
+        help="inventory: verified scope only; prep: explicitly partial GPU qualification; full: all original gates")
     for n in ("scope","previous-report","output"):
         parser.add_argument("--"+n,type=Path)
     args=parser.parse_args()
@@ -706,15 +739,54 @@ def main():
             and len(old["cases"])==132 and all(old[k] for k in ("passed","baseline_exact",
             "partition_exact","state_reference_exact","scalar_numeric_exact",
             "source_policy_provenance")),"5E.2 gate incomplete")
+    # Persist the verified inventory even when the typed selector fails.
+    # Inventory phase has no CUDA compiler or device dependency.
+    _,_,info=enc.admitted(root)
+    require(all(info[k]==old["admitted"][k] for k in ("scope_id","receipt_sha256")),"scope drift")
+    root,records,_=scope_tools.inventory(root)
+    inventory=scope_attention_rows(records,root)
+    out.mkdir(parents=True,exist_ok=False)
+    ipath=out/"scope-inventory.json"
+    inv=dict(schema="DKR-R126-S3B2C5E3-SCOPE-INVENTORY-V1",
+        previous_report_sha256=PREVIOUS_SHA,scope_id=info["scope_id"],
+        receipt_sha256=info["receipt_sha256"],scope_profile_count=len(records),
+        phase=args.phase,gpu=False,attention_profiles=inventory)
+    def save_inventory():
+        ipath.write_text(json.dumps(inv,indent=2,allow_nan=False)+"\n")
+    save_inventory()
+    print(PREFIX+"SCOPE_INVENTORY=VERIFIED profiles="+str(len(records))+
+          " attention_rows="+str(len(inventory)),flush=True)
+    print("INVENTORY="+str(ipath),flush=True)
+    d128=[r for r in inventory if "d128" in r["operation"] and
+          "flashinfer" in r["implementation_id"].lower()]
+    for row in d128:
+        print("D128_CANDIDATE",row["operation"],row["implementation_id"],
+              row["entry"],flush=True)
+    print(PREFIX+"D128_CANDIDATES="+str(len(d128)),flush=True)
+    try:
+        _,rows,images,_=select(root,"full" if args.phase=="inventory" else args.phase)
+    except Exception as exc:
+        inv.update(selector_status="ERROR",selector_error=str(exc))
+        save_inventory()
+        raise
+    missing=missing_profiles(rows,"full" if args.phase=="inventory" else args.phase)
+    inv.update(selector_status="BLOCKED" if missing else "COMPLETE",
+               selected_entries=sorted(rows),missing=missing)
+    save_inventory()
+    if args.phase=="inventory":
+        print(PREFIX+"FULL_COVERAGE="+("BLOCKED" if missing else "PRESENT")+
+              " missing="+json.dumps(missing),flush=True)
+        return 0
+    if missing:
+        print(PREFIX+"ADMISSION=BLOCKED missing="+json.dumps(missing),flush=True)
+        print(PREFIX+"ORACLE=BLOCKED gpu=false",flush=True)
+        return 2
     nvcc=glu.run(["nvcc","--version"]).decode()
     ptxas=glu.run(["ptxas","--version"]).decode()
     require(nvcc==old["nvcc"] and ptxas==old["ptxas"],"compiler drift")
-    info,rows,images,inventory=select(root)
-    require(all(info[k]==old["admitted"][k] for k in ("scope_id","receipt_sha256")),"scope drift")
-    out.mkdir(parents=True,exist_ok=False)
     report=dict(schema="DKR-R126-S3B2C5E3-ATTENTION-ROTARY-V1",status="INCOMPLETE",
         previous_report_sha256=PREVIOUS_SHA,scope_id=info["scope_id"],receipt_sha256=info["receipt_sha256"],
-        nvcc=nvcc,ptxas=ptxas,profiles=rows,attention_scope_inventory=inventory,
+        nvcc=nvcc,ptxas=ptxas,phase=args.phase,profiles=rows,attention_scope_inventory=inventory,
         builds={},cases=[],formal_error_bound=False,model_attribution=False,
         historical_binary_recovered=False,production_dispatch_exercised=False,
         excluded=["Candle native sincos","attention prefill/SDPA","FP8 KV","BF16/F32",
@@ -762,13 +834,16 @@ def main():
                   "math_effect="+str(c["source_math_effect"]).lower(),flush=True)
             save()
         run_prep(driver,functions,rows,images,save_case)
-        run_attention(driver,functions,rows,images,save_case)
+        if args.phase=="full":
+            run_attention(driver,functions,rows,images,save_case)
     finally:
         driver.close()
     cases=report["cases"]
     families={c["family"] for c in cases}
-    require(families=={"prep","prep_invalid","direct","partition"},"missing family coverage")
-    require({c["entry"] for c in cases}|{"dkr_flashinfer_merge_f16_d128"}==set(rows),"profile coverage mismatch")
+    expected={"prep","prep_invalid","direct","partition"} if args.phase=="full" else {"prep","prep_invalid"}
+    require(families==expected,"missing family coverage")
+    extra={"dkr_flashinfer_merge_f16_d128"} if args.phase=="full" else set()
+    require({c["entry"] for c in cases}|extra==set(rows),"profile coverage mismatch")
     baseline=all(c["baseline_exact"] for c in cases)
     interval=all(c["interval_pass"] for c in cases)
     counts={f:sum(c["family"]==f for c in cases) for f in sorted(families)}
@@ -776,9 +851,12 @@ def main():
     merge_effect=sum(c.get("merge",{}).get("source_math_effect",False) for c in cases)
     paired=sum(c.get("direct_vs_split") is not None for c in cases)
     report.update(direct_vs_split_paired_cases=paired,
-        direct_vs_split_unpaired_cases=counts["partition"]-paired)
+        direct_vs_split_unpaired_cases=counts.get("partition",0)-paired)
     passed=baseline and interval
-    report.update(status="COMPLETE",passed=passed,baseline_exact=baseline,diagnostic_interval_pass=interval,
+    report.update(status="COMPLETE" if args.phase=="full" else "PREP_COMPLETE",
+                  passed=passed and args.phase=="full",phase_passed=passed,
+                  full_scope_qualified=passed and args.phase=="full",
+                  baseline_exact=baseline,diagnostic_interval_pass=interval,
                   source_policy_provenance=True,repeat_exact=True,case_counts=counts,
                   source_math_effect_cases=effects,merge_math_effect_cases=merge_effect)
     save()
@@ -788,8 +866,10 @@ def main():
     print(PREFIX+"MERGE_MATH_EFFECT_CASES="+str(merge_effect))
     print(PREFIX+"DIRECT_SPLIT_PAIRED_CASES="+str(paired))
     print(PREFIX+"SOURCE_POLICY_PROVENANCE=true")
-    print(PREFIX+"ORACLE="+("PASS" if passed else "FAIL")+
+    print(PREFIX+("ORACLE=" if args.phase=="full" else "PREP_ORACLE=")+("PASS" if passed else "FAIL")+
           f" cases={len(cases)} profiles={len(rows)} repeat_exact=true model_attribution=false")
+    if args.phase=="prep":
+        print(PREFIX+"FULL_ORACLE=NOT_RUN flashinfer_qualified=false")
     print("REPORT=",path)
     return 0 if passed else 1
 
