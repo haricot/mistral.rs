@@ -75,12 +75,16 @@ async fn main()->Result<()>{
     ensure!(!Path::new(&dest).exists(),"qualification output already exists");
     let root=mistralrs_kernel_runtime::universal_cuda::KernelExecutionCache::package_root()
         .context("embedded typed root unavailable")?;
+    let admission_start=Instant::now();
     let cache=mistralrs_kernel_runtime::universal_cuda::KernelExecutionCache::discover(&root)?;
+    let admission_seconds=admission_start.elapsed().as_secs_f64();
     let scope=cache.scope_id().context("missing verified scope receipt")?.to_owned();
     println!("DKR_R126_S3B1_SCOPE=ADMITTED scope_id={scope} image_mode={mode}");
     let parent=gguf.parent().context("GGUF parent")?.to_str().context("non-UTF8 GGUF path")?;
     let filename=gguf.file_name().context("GGUF filename")?.to_str().context("non-UTF8 filename")?;
+    let device_start=Instant::now();
     let device=Device::new_cuda(0)?;
+    let device_init_seconds=device_start.elapsed().as_secs_f64();
     let start=Instant::now();
     let mut builder=GgufModelBuilder::new(parent,vec![filename])
         .with_device(device)
@@ -101,9 +105,14 @@ async fn main()->Result<()>{
         ("medium","Explain how to verify a matrix multiplication. Use short concrete steps. ".repeat(5)),
     ];
     let mut results=serde_json::Map::new();
+    let mut first_raw_seconds=None;
     for (key,prompt) in prompts {
         eprintln!("DKR_R126_S3B1_CASE_BEGIN {key} raw=1");
+        let raw_start=Instant::now();
         let a=raw(&model,&prompt).await.with_context(||format!("{key} raw 1"))?;
+        if first_raw_seconds.is_none() {
+            first_raw_seconds=Some(raw_start.elapsed().as_secs_f64());
+        }
         eprintln!("DKR_R126_S3B1_CASE_BEGIN {key} raw=2");
         let b=raw(&model,&prompt).await.with_context(||format!("{key} raw 2"))?;
         eprintln!("DKR_R126_S3B1_CASE_BEGIN {key} generation=1");
@@ -115,7 +124,9 @@ async fn main()->Result<()>{
     }
     std::fs::write(dest,serde_json::to_vec(&json!({"schema":"DKR-R126-S3B1-MODEL-V1",
         "mode":mode,"paged_requested":false,"scope_id":scope,"model":gguf.to_string_lossy(),
-        "load_seconds":load_seconds,"cases":results}))?)?;
+        "load_seconds":load_seconds,"admission_seconds":admission_seconds,
+        "device_init_seconds":device_init_seconds,"first_raw_request_seconds":first_raw_seconds,
+        "cases":results}))?)?;
     println!("DKR_R126_S3B1_MODEL=EXECUTED image_mode={mode} coverage=UNPROVEN deployable=false");
     Ok(())
 }
