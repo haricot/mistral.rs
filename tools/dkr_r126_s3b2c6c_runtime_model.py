@@ -16,6 +16,7 @@ from pathlib import Path
 import statistics
 import subprocess as sp
 import sys
+import threading
 import time
 
 import dkr_r126_s3b2c5e1c_native_rms_oracle as native
@@ -144,7 +145,16 @@ def trace(log,mode,qualification,native_rows):
     for row in qualification["profiles"]:
         typed[key(row)].append(row)
     ti={};ni={}
+    resolved=defaultdict(set)
     for line in lines:
+        tag="MISTRAL_DKR_PROFILE_RESOLVED "
+        if tag in line:
+            row=json.loads(line.split(tag,1)[1])
+            k=key(row)
+            matches=[p for p in typed.get(k,[]) if p["implementation_id"]==row["implementation_id"]
+                     and p["cubin_sha256"]==row["cubin_sha256"]]
+            require(len(matches)==1,"resolved exact profile outside receipt")
+            resolved[k].add(row["implementation_id"])
         for tag,index in (("CANDLE_DKR_TYPED_IMAGE_LOADED ",ti),("CANDLE_DKR_IMAGE_LOADED ",ni)):
             if tag not in line:
                 continue
@@ -168,7 +178,7 @@ def trace(log,mode,qualification,native_rows):
     for r in rows:
         if r["abi"]=="dkr.typed.v1" and r["adapter_ok"]:
             k=(r["operation"],r["entry"],r["sha256"],r["target_cc"])
-            matches=typed.get(k,[])
+            matches=[p for p in typed.get(k,[]) if p["implementation_id"] in resolved.get(k,set())]
             require(len(matches)==1,"unknown or ambiguous executed typed identity: "+str(k))
             row=matches[0]
             require(k[3]==61 and k[2] in ti and
@@ -189,6 +199,7 @@ def trace(log,mode,qualification,native_rows):
                 states=dict(Counter(r["state"] for r in result)),
                 typed_adapter_ok=sum(r["adapter_ok"] for r in result),
                 native_submitted=sum(r["submitted"] for r in natives),
+                exact_resolved_profiles=sum(len(v) for v in resolved.values()),
                 recorded_fallbacks=0,recorded_errors=0,host_telemetry_only=True)
 
 
@@ -218,7 +229,9 @@ def preflight(a,out,env):
     historical={mode:read(a.historical/(mode+"-contiguous.json")) for mode in ("static","external")}
     previous=read(a.previous)
     require(previous["schema"]=="DKR-R126-S3B1-MODEL-V1" and previous["mode"]=="cubin"
-            and previous["paged_requested"] is False,"previous R1.26 report schema")
+            and previous["paged_requested"] is False and
+            previous["scope_id"]=="01fe5c2ea6602dd2c4d66f248acffeae20ebc0d387be21fab437e251f9aa9cd7",
+            "previous R1.26 report schema/scope")
     require(all(x["model"]==str(a.gguf) for x in (*historical.values(),previous)),
             "model pathname differs from reference; preserve named snapshot")
     env.update(native_env,DKR_EMBED_TYPED_DIR=str(root),DKR_REQUIRE_MATH_POLICY_BUILD="1",
@@ -265,13 +278,14 @@ def build(out,env):
 
 def sample_vram(pid):
     try:
-        raw=command(["nvidia-smi","--query-compute-apps=pid,used_gpu_memory","--format=csv,noheader,nounits"])
+        raw=sp.check_output(["nvidia-smi","--query-compute-apps=pid,used_gpu_memory","--format=csv,noheader,nounits"],
+                            text=True,timeout=3).strip()
         vals=[]
         for line in raw.splitlines():
             p,v=map(str.strip,line.split(",",1))
             if p==str(pid):vals.append(int(v))
         return sum(vals) if vals else None
-    except (ValueError,sp.CalledProcessError,OSError):
+    except (ValueError,sp.CalledProcessError,sp.TimeoutExpired,OSError):
         return None
 
 
@@ -288,25 +302,31 @@ def run(binary,out,env,a,label,mode,traced):
     print(PREFIX+"RUN="+label,flush=True)
     with logfile.open("xb") as log:
         proc=sp.Popen([str(binary)],env=e,stdout=log,stderr=sp.STDOUT)
+        stop=threading.Event()
+        def sampler():
+            while not stop.is_set():
+                value=sample_vram(proc.pid)
+                if value is not None:samples.append(value)
+                stop.wait(0.20)
+        thread=None
+        if not traced:
+            thread=threading.Thread(target=sampler)
+            thread.start()
         try:
-            while proc.poll() is None:
-                # Trace runs measure dispatch only; performance runs sample
-                # VRAM at equal cadence, without trace or telemetry overhead.
-                if not traced:
-                    value=sample_vram(proc.pid)
-                    if value is not None:samples.append(value)
-                time.sleep(0.20)
+            rc=proc.wait()
+            wall=time.monotonic()-start
         finally:
             if proc.poll() is None:
                 proc.terminate();proc.wait()
-        rc=proc.wait()
+            stop.set()
+            if thread is not None:thread.join()
     (out/(label+".exit")).write_text(str(rc)+"\n")
     require(rc==0,"model process failed: "+str(logfile))
     doc=read(out/(label+".json"))
     require(doc["schema"]=="DKR-R126-S3B1-MODEL-V1" and doc["scope_id"]==SCOPE_ID and
             doc["mode"]==mode and doc["paged_requested"] is False and set(doc["cases"])==set(CASES),
             "model report identity")
-    return doc,dict(process_seconds=time.monotonic()-start,
+    return doc,dict(process_seconds=wall,
                     sampled_peak_vram_mib=max(samples) if samples else None,
                     vram_samples=len(samples),report_sha256=sha(out/(label+".json")),
                     log_sha256=sha(logfile))
@@ -341,6 +361,7 @@ def main():
     for n in ("scope","candidate","receipt","native-receipt","gguf","historical","previous","template","output"):
         p.add_argument("--"+n,type=Path)
     p.add_argument("--rounds",type=int,default=3)
+    p.add_argument("--template-seal",type=Path,help="Original template.sha256; empty file means use embedded GGUF template")
     p.add_argument("--verify-only",action="store_true")
     a=p.parse_args()
     if a.self_test:self_test();return 0
@@ -352,6 +373,14 @@ def main():
     for k in ("scope","candidate","receipt","native_receipt","historical","previous","template"):
         if getattr(a,k) is not None:setattr(a,k,getattr(a,k).resolve(strict=True))
     a.gguf=a.gguf.absolute()
+    if a.template_seal is not None:
+        require(a.template is None,"use template seal or explicit template, not both")
+        seal=a.template_seal.resolve(strict=True).read_text().strip()
+        if seal:
+            digest,sep,path=seal.partition("  ")
+            require(sep and len(digest)==64 and "\n" not in path,"invalid template seal")
+            a.template=Path(path).resolve(strict=True)
+            require(sha(a.template)==digest,"historical template drift")
     out=a.output.resolve()
     require(not out.exists() and all(not out.is_relative_to(q) and not q.is_relative_to(out)
         for q in (a.scope,a.candidate.parent,a.receipt.parent,a.historical,a.previous.parent)),
@@ -382,7 +411,12 @@ def main():
         report["trace"][mode]=dict(trace((out/("trace-"+mode+".log")).read_text(),
                                         mode,qualification,native_rows),**meta)
         save()
-    print(PREFIX+"DISPATCH=PASS profiles_cubin="+str(len(report["trace"]["cubin"]["profiles"]))+
+    def executed(mode):
+        return {(r["operation"],r["implementation_id"],r["target_cc"]) for r in report["trace"][mode]["profiles"]}
+    dispatch_exact=executed("cubin")==executed("ptx")
+    report["dispatch_profile_set_exact"]=dispatch_exact
+    save()
+    print(PREFIX+("DISPATCH=PASS" if dispatch_exact else "DISPATCH=REVIEW_REQUIRED")+" profiles_cubin="+str(len(report["trace"]["cubin"]["profiles"]))+
           " profiles_ptx="+str(len(report["trace"]["ptx"]["profiles"])),flush=True)
     comparisons={"ptx_vs_cubin":compare(docs["ptx"],docs["cubin"]),
                  "cubin_vs_previous_r126":compare(docs["cubin"],previous),
@@ -418,8 +452,11 @@ def main():
         medians[mode]["sampled_peak_vram_mib"]=max(peaks) if peaks else None
     require(sha(binary)==build_info["binary_sha256"] and sha(a.gguf)==inputs["model_sha256"] and
             sha(a.receipt)==QUAL_SHA and sha(a.native_receipt)==NATIVE_SHA and
-            sha(a.previous)==inputs["previous_r126_sha256"],"run input drift")
-    complete=current_exact and historical_pass and untraced_exact
+            sha(a.previous)==inputs["previous_r126_sha256"] and
+            sha(a.historical/"static-contiguous.json")==inputs["historical_static_sha256"] and
+            sha(a.historical/"external-contiguous.json")==inputs["historical_external_sha256"] and
+            (a.template is None or sha(a.template)==inputs["template_sha256"]),"run input drift")
+    complete=dispatch_exact and current_exact and historical_pass and untraced_exact
     report.update(status="COMPLETE" if complete else "REVIEW_REQUIRED",passed=complete,
                   performance_medians=medians,untraced_exact=untraced_exact,
                   historical_performance_comparable=False,performance_regression_qualified=False,
