@@ -215,6 +215,7 @@ pub mod profile;
 pub mod universal;
 pub mod model_scope;
 pub mod math_policy;
+pub mod numerical_qualification;
 pub mod cooperative;
 pub mod embedded;
 pub mod launch_plan_cache;
