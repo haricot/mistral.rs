@@ -19,6 +19,22 @@ pub fn catalog() -> Result<Arc<KernelCatalog>> {
                         eprintln!("MISTRAL_DKR_MATH_POLICY=VERIFIED images={} receipt_sha256={hash}", receipt.images.len());
                     }
                 }
+                match (NUMERICAL_QUALIFICATION_RECEIPT, NUMERICAL_QUALIFICATION_RECEIPT_SHA256) {
+                    (None, None) => {},
+                    (Some(raw), Some(expected)) => {
+                        let receipt = crate::numerical_qualification::QualificationReceipt::parse(raw.as_bytes(), expected)?;
+                        let scope: crate::model_scope::ScopeReceipt = serde_json::from_str(
+                            SCOPE_RECEIPT.ok_or_else(|| anyhow!("qualification requires embedded scope"))?)?;
+                        let math_raw = MATH_POLICY_RECEIPT.ok_or_else(|| anyhow!("qualification requires embedded MathPolicy"))?;
+                        let math: crate::math_policy::MathPolicyReceipt = serde_json::from_str(math_raw)?;
+                        receipt.verify_catalog(&catalog, &scope, &math, &crate::digest(math_raw.as_bytes()))?;
+                        if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+                            eprintln!("MISTRAL_DKR_NUMERICAL_QUALIFICATION=VERIFIED profiles={} receipt_sha256={} candidate_sha256={}",
+                                receipt.profile_count(), expected, receipt.candidate_sha256());
+                        }
+                    },
+                    _ => return Err(anyhow!("incomplete embedded qualification seal")),
+                }
                 Ok(catalog)
             }).map(Arc::new).map_err(|error| error.to_string());
             if let Ok(catalog) = &result {
