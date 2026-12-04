@@ -7,10 +7,9 @@ digests are pinned; the previously unsealed replay is checked against its
 parent and sealed on this run. No assertion of full catalogue qualification.
 """
 import argparse
-import hashlib
 import json
 import math
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 import dkr_r126_s3b2c5e1a_rounding_diagnostic as rounding
@@ -75,13 +74,16 @@ def measure(values):
     require(leaves,"empty comparison metric")
     for x in leaves:
         require(type(x["elements"]) is int and x["elements"]>0
-                and 0<=x["numeric_differences"]<=x["different_words"]<=x["elements"]
+                and 0<=x["different_words"]<=x["elements"]
+                and ("numeric_differences" not in x or
+                     0<=x["numeric_differences"]<=x["different_words"])
                 and x["exact"]==(x["different_words"]==0)
                 and math.isfinite(x["max_abs"]) and x["max_abs"]>=0,
                 "invalid comparison leaf")
     return dict(metric_records=len(leaves),elements=sum(x["elements"] for x in leaves),
                 different_words=sum(x["different_words"] for x in leaves),
-                numeric_differences=sum(x["numeric_differences"] for x in leaves),
+                numeric_differences=(sum(x["numeric_differences"] for x in leaves)
+                                     if all("numeric_differences" in x for x in leaves) else None),
                 max_abs=max(x["max_abs"] for x in leaves),
                 exact=all(x["exact"] for x in leaves))
 
@@ -203,8 +205,11 @@ def operator_rows(d):
                  historical_standard=compare_cases(cs,rms.S+"__"+rms.E))
     emit("1C","rmsnorm_f16",d["1C"]["cases"],"C_source_fast__D_source_standard",
          native_ptx_cubin=compare_cases(d["1C"]["cases"],"A_candle_cubin__B_candle_ptx"))
-    emit("2","lfm3 causal output and state",d["2"]["cases"],conv.B+"__"+conv.S,
-         separate_state_and_output=True)
+    for component in ("output","state"):
+        cs=d["2"]["cases"]
+        result=measure([c["comparisons"][conv.B+"__"+conv.S][component] for c in cs])
+        rows.append(dict(step="2",operator="lfm3 causal "+component,cases=len(cs),
+                         fast_vs_standard=result))
     key=att.B+"__"+att.S
     for step in ("3A","3B"):
         for entry in sorted({c["entry"] for c in d[step]["cases"] if "comparisons" in c}):
@@ -321,6 +326,8 @@ def self_test():
     m=dict(elements=3,different_words=1,numeric_differences=1,max_abs=0.25,exact=False)
     require(measure([{"x":[m,m]}])["different_words"]==2,"metric sum")
     require(measure([m])["elements"]==3,"leaf count")
+    require(measure([{k:v for k,v in m.items() if k!="numeric_differences"}])["numeric_differences"] is None,
+            "missing numeric LSE count must remain unknown")
     for invalid in ({**m,"different_words":4},{**m,"exact":True},{**m,"max_abs":float("nan")}):
         try:
             measure([invalid])
@@ -371,7 +378,7 @@ def main():
         extension=ext,nvcc=d["4"]["nvcc"],ptxas=d["4"]["ptxas"],images=images,operators=operators,
         diagnostics=dict(original_rms=replay,add_rms_denominator=denominator,
                          flashinfer_direct_vs_split=algorithm),
-        report_cases=5401,unique_campaign_cases_excluding_replay=5296,
+        report_cases=5401,campaign_case_records_excluding_replay=5296,
         historical_exception_preserved=True,original_1a_gate_passed=False,
         replay_previously_pinned=False,typed_profiles_covered=129,native_entries_covered=12,
         image_pairs_covered=11,policy_changes=0,compilation=False,gpu=False,
