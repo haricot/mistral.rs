@@ -15,6 +15,7 @@ import os
 import random
 import re
 import struct
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -24,7 +25,6 @@ from dkr_r126_candle_native_preflight import candidates
 
 glu, enc, rms, mat = native.glu, native.enc, native.rms, native.mat
 require, sha = native.require, native.sha
-scope, policy = att.scope_tools, att.policy
 U64, I32 = C.c_uint64, C.c_int32
 PREFIX = "DKR_R126_S3B2C5E4_"
 FLASH_SHA = "245a30972f36d9d387ef3c792aceb89864c26bf25e53f042b27af3d2b7b8714e"
@@ -331,6 +331,27 @@ def self_test():
     c=fixture("usin_f32",len(POSITIONS),64,"rope-1000000-1","strided")
     require(all(v==0 for r in range(len(POSITIONS)) for v in c["x"][r*64+32:r*64+64]),
             "partial RoPE tail")
+    # Synthetic PTX exercises the exact native argument parser, including
+    # a refused width drift. No synthetic image is admitted by main.
+    with tempfile.TemporaryDirectory() as tmp:
+        ptx=Path(tmp)/"synthetic.ptx"
+        header=".version 8.0\n.target sm_61\n.address_size 64\n"
+        parts=[]
+        for name,(family,_,_,_) in OPS.items():
+            if family!="unary":
+                continue
+            fields=",".join(".param .u64 p"+str(i) for i in range(5))
+            parts.append(".visible .entry "+name+"("+fields+") {}\n")
+        text=header+"".join(parts)
+        ptx.write_text(text)
+        require(len(entries(ptx,"unary"))==4,"synthetic ABI coverage")
+        ptx.write_text(text.replace(".param .u64 p0",".param .u32 p0",1))
+        try:
+            entries(ptx,"unary")
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("ABI width drift accepted")
     print(PREFIX+f"SELF_TEST=PASS profiles={len(OPS)} cases={len(specs)} gpu=false")
 
 
@@ -368,6 +389,7 @@ def main():
     require(ext==prior["extension"],"scope extension evidence drift")
     require(nprior["native_receipt"]["receipt_sha256"]==NATIVE_RECEIPT_SHA,"native receipt chain")
     receipt=receipt_path(a.native_receipt,a.receipt_search_root)
+    print(PREFIX+"NATIVE_RECEIPT="+str(receipt),flush=True)
     require(not out.is_relative_to(receipt.parent) and not receipt.is_relative_to(out),
             "overlapping native evidence/output")
     out.mkdir(parents=True,exist_ok=False)
@@ -423,10 +445,11 @@ def main():
             info["admitted_image_exact"]=all(info[k]==image[k] for k in ("ptx_sha256","cubin_sha256"))
             controls[variant]=info
             compiled[family,variant]=cubin
-        require(any(v["admitted_image_exact"] for v in controls.values()),
-                "no exact native source-policy reconstruction: "+family)
-        report["builds"][family]=controls
-        save()
+            report["builds"][family]=controls
+            save()
+        matching=[v for v in (F,S) if controls[v]["admitted_image_exact"]]
+        print(PREFIX+"SOURCE_POLICY family="+family+" matches="+json.dumps(matching),flush=True)
+        require(matching,"no exact native source-policy reconstruction: "+family)
     driver=Driver()
     functions={v:{} for v in VARIANTS}
     try:
