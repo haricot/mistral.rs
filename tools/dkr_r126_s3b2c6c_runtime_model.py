@@ -128,11 +128,14 @@ def key(row):
     return row["operation"],row["entry"],row["ptx_sha256"],row["target_cc"]
 
 
-def trace(log,mode,qualification,native_rows):
+def trace(log,mode,qualification,native_rows,diagnostic_math_sha=None):
     lines=log.splitlines()
-    require("MISTRAL_DKR_NUMERICAL_QUALIFICATION=VERIFIED profiles=2891 receipt_sha256="+QUAL_SHA
-            +" candidate_sha256="+CANDIDATE_SHA in log,"embedded qualification admission not observed")
-    require("MISTRAL_DKR_MATH_POLICY=VERIFIED images=143 receipt_sha256="+MATH_SHA in log,
+    if diagnostic_math_sha is None:
+        require("MISTRAL_DKR_NUMERICAL_QUALIFICATION=VERIFIED profiles=2891 receipt_sha256="+QUAL_SHA
+                +" candidate_sha256="+CANDIDATE_SHA in log,"embedded qualification admission not observed")
+    else:
+        require("MISTRAL_DKR_NUMERICAL_QUALIFICATION=VERIFIED" not in log,"diagnostic must not claim qualification")
+    require("MISTRAL_DKR_MATH_POLICY=VERIFIED images=143 receipt_sha256="+(diagnostic_math_sha or MATH_SHA) in log,
             "embedded math admission not observed")
     require("CANDLE_DKR_TYPED_IMAGE_FALLBACK" not in log and "CANDLE_DKR_IMAGE_FALLBACK" not in log,
             "image fallback observed")
@@ -290,7 +293,7 @@ def sample_vram(pid):
         return None
 
 
-def run(binary,out,env,a,label,mode,traced):
+def run(binary,out,env,a,label,mode,traced,scope_id=SCOPE_ID):
     e={k:v for k,v in env.items() if not k.startswith("DKR_EMBED_")}
     e.pop("DKR_REQUIRE_MATH_POLICY_BUILD",None)
     e.update(MISTRALRS_DKR_ARTIFACT_SOURCE="embedded",DKR_REQUIRE_MODEL_SCOPE="1",
@@ -324,7 +327,7 @@ def run(binary,out,env,a,label,mode,traced):
     (out/(label+".exit")).write_text(str(rc)+"\n")
     require(rc==0,"model process failed: "+str(logfile))
     doc=read(out/(label+".json"))
-    require(doc["schema"]=="DKR-R126-S3B1-MODEL-V1" and doc["scope_id"]==SCOPE_ID and
+    require(doc["schema"]=="DKR-R126-S3B1-MODEL-V1" and doc["scope_id"]==scope_id and
             doc["mode"]==mode and doc["paged_requested"] is False and set(doc["cases"])==set(CASES),
             "model report identity")
     return doc,dict(process_seconds=wall,
