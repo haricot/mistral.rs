@@ -1258,6 +1258,9 @@ pub struct ChatCompletionRequest {
     /// Toggle thinking output for models that support it.
     #[schema(example = json!(Option::None::<bool>))]
     pub enable_thinking: Option<bool>,
+    /// Maximum reasoning tokens before generation switches to the answer.
+    #[serde(default)]
+    pub reasoning_max_tokens: Option<usize>,
     /// Reasoning effort level for models and templates that support it.
     /// Valid values are "off", "low", "medium", "high", and "xhigh".
     /// "none" is accepted as an alias for "off".
@@ -1315,6 +1318,9 @@ pub struct ModelObject {
     /// Model status: "loaded", "unloaded", or "reloading"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Most tokens (prompt plus output) one request may use; absent when the model isn't loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_model_len: Option<usize>,
     /// Whether tools are available through MCP or tool callbacks
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools_available: Option<bool>,

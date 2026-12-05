@@ -173,6 +173,15 @@ generate_repr!(PromptTokensDetails);
 #[cfg_attr(feature = "pyo3_macros", pyclass)]
 #[cfg_attr(feature = "pyo3_macros", pyo3(get_all))]
 #[derive(Debug, Clone, Serialize)]
+pub struct CompletionTokensDetails {
+    pub reasoning_tokens: usize,
+}
+
+generate_repr!(CompletionTokensDetails);
+
+#[cfg_attr(feature = "pyo3_macros", pyclass)]
+#[cfg_attr(feature = "pyo3_macros", pyo3(get_all))]
+#[derive(Debug, Clone, Serialize)]
 /// OpenAI compatible (superset) usage during a request.
 pub struct Usage {
     pub completion_tokens: usize,
@@ -181,6 +190,8 @@ pub struct Usage {
     /// Present when some prompt tokens were served from the prefix cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_tokens_details: Option<PromptTokensDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_tokens_details: Option<CompletionTokensDetails>,
     pub avg_tok_per_sec: f32,
     pub avg_prompt_tok_per_sec: f32,
     pub avg_compl_tok_per_sec: f32,
@@ -488,6 +499,25 @@ pub enum ResponseOk {
     },
     File(crate::files::File),
 }
+
+/// A prompt that leaves no room in the per-request context; servers map it to each API's overflow error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextLengthExceeded {
+    pub prompt_tokens: usize,
+    pub max_model_len: usize,
+}
+
+impl Display for ContextLengthExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "This model's maximum context length is {} tokens. However, your messages resulted in {} tokens. Please reduce the length of the messages.",
+            self.max_model_len, self.prompt_tokens
+        )
+    }
+}
+
+impl Error for ContextLengthExceeded {}
 
 pub enum ResponseErr {
     InternalError(Box<dyn Error + Send + Sync>),

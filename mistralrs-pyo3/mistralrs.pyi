@@ -180,6 +180,10 @@ class ChatCompletionRequest:
       `max` means `xhigh`. Case and surrounding spaces are ignored.
     - If you set neither control, thinking is on for text output and off for speech output.
     - Contradictory values, such as `enable_thinking=False` with `reasoning_effort="high"`, raise `ValueError`.
+    - `reasoning_max_tokens` caps reasoning before the engine closes the reasoning section and continues with the answer.
+      Zero closes reasoning immediately; `None` leaves it uncapped. The budget is shared across automatic tool-call rounds.
+      Reasoning and closing-marker tokens count toward `max_tokens`.
+    - A reasoning budget cannot be combined with an explicit output grammar.
 
     Audio:
 
@@ -287,6 +291,8 @@ class ChatCompletionRequest:
     """Output types for a speech model: `["text"]`, `["audio"]`, or `["text", "audio"]`."""
     audio: dict[str, str] | None = field(default=None, kw_only=True)
     """Speech output settings: `format`, and optionally `voice`. Requires `"audio"` in `modalities`."""
+    reasoning_max_tokens: int | None = field(default=None, kw_only=True)
+    """Maximum reasoning tokens before generation switches to the answer."""
 
 @dataclass
 class CompletionRequest:
@@ -1006,6 +1012,7 @@ class Runner:
         in_situ_quant: str | None = None,
         anymoe_config: AnyMoeConfig | None = None,
         memory_goal: str | float | None = None,
+        max_model_len: int | None = None,
         pa_blk_size: int | None = None,
         pa_cache_type: PagedCacheType | None = None,
         no_paged_attn: bool = False,
@@ -1050,6 +1057,8 @@ class Runner:
             - `None` (default): size the KV cache from the memory left after loading.
             - A fraction such as `0.9`: keep weights, working memory, and cache under that share of GPU memory.
             - A size such as `"8GiB"` or `"65536tokens"`: give the KV cache exactly that much.
+        - `max_model_len`: most tokens (prompt plus output) one request may use. Defaults to what the model
+          and KV cache allow. See [context length](/guides/perf/context-length/).
         - `pa_blk_size`: tokens per paged attention block: 8, 16, or 32. Defaults to 32.
         - `pa_cache_type`: KV cache storage type. See `PagedCacheType`.
         - `no_paged_attn`: turn paged attention off. It's on by default on CUDA and Metal.
@@ -1214,8 +1223,8 @@ class Runner:
 
     def max_sequence_length(self, model_id: str | None = None) -> int | None:
         """
-        Return the maximum supported sequence length for the current or specified model, or None when
-        the concept does not apply (such as diffusion or speech models).
+        Return the most tokens (prompt plus output) one request may use on the current or specified
+        model, or None when the concept does not apply (such as diffusion or speech models).
 
         Args:
             model_id: Optional model ID to query. If None, uses the default model.
@@ -1504,10 +1513,16 @@ class AnyMoeConfig:
         ...
 
 @dataclass
+class CompletionTokensDetails:
+    reasoning_tokens: int
+    """Reasoning tokens, excluding delimiters; included in `Usage.completion_tokens`."""
+
+@dataclass
 class Usage:
     completion_tokens: int
     prompt_tokens: int
     total_tokens: int
+    completion_tokens_details: CompletionTokensDetails | None
     avg_tok_per_sec: float
     avg_prompt_tok_per_sec: float
     avg_compl_tok_per_sec: float
