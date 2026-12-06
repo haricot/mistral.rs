@@ -10,11 +10,19 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 
 from dkr_r126_full_catalog_inventory import inspect, package_dir
 from dkr_r126_nvfp4_preflight import digest
 
 PIN = "d40ac1b4d69a209d08f76c5b5bd4e267ec63b4f0"
+R127_PIN = "94e214b15a0c157478132ce08cf28af428cadc8c"
+R127_NATIVE_OBJECTS = {
+    "candle-kernels": "a9a51eba61d2b5e247c51dcaf6ad124ff6db14f5",
+    "candle-core/build.rs": "57924d50a1f7071336b061c1bc80b0bf41a6569a",
+    "dkr-kernel-registry": "9108448dbf70876308d48263dd1f0d82c276e532",
+    "tools/dkr-r124-s55c-qualify.py": "e9f8f8a67561377d39aae16a5aa2a0c57eb2bc26",
+}
 SCHEMAS = {"CANDLE-DKR-R125-P1-RECEIPT-V1", "CANDLE-DKR-R125-P2-RECEIPT-V1"}
 
 
@@ -26,9 +34,21 @@ def require(ok, message):
 def candle_source(metadata):
     obj = json.loads(metadata.read_text())
     candidates = [p for p in obj["packages"] if p["name"] == "candle-core"
-                  and p.get("source", "").endswith("#" + PIN)]
+                  and (p.get("source") or "").endswith(("#" + PIN, "#" + R127_PIN))]
     require(len(candidates) == 1, "exact pinned Candle source not resolved")
     root = Path(candidates[0]["manifest_path"]).resolve(strict=True).parent.parent
+    runtime_pin = candidates[0]["source"].rsplit("#", 1)[1]
+    if runtime_pin == R127_PIN:
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+        require(git("rev-parse", "HEAD") == runtime_pin, "Candle runtime checkout mismatch")
+        require(not git("status", "--porcelain", "--untracked-files=no"),
+                "Candle runtime tracked source modified")
+        for path, expected in R127_NATIVE_OBJECTS.items():
+            require(git("rev-parse", runtime_pin + ":" + path) == expected,
+                    "R127 native object mismatch: " + path)
+        print("DKR_R127_NATIVE_PROVENANCE=PASS artifact_reference=" + PIN
+              + " runtime=" + runtime_pin, flush=True)
     script = root / "tools/dkr-r124-s55c-qualify.py"
     spec = importlib.util.spec_from_file_location("candle_native_verifier", script)
     mod = importlib.util.module_from_spec(spec)
@@ -117,6 +137,7 @@ def main():
         env["DKR_EMBED_TYPED_DIR"] = str(typed)
         result = dict(schema="dkr.r126.native.preflight.v1", status="PASS", target_cc=61,
                       candle_pin=PIN, candle_checkout=str(root),
+                      runtime_candle_pin=subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
                       native_receipt=str(path), native_receipt_sha256=digest(path),
                       native_catalogue_sha256=obj["catalogue_sha256"],
                       typed_evidence_sha256=digest(a.typed_evidence),
