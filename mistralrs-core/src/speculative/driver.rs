@@ -13,12 +13,13 @@ use crate::prefix_cacher::PrefixCacheManagerV2;
 use crate::sequence::{Sequence, SequenceState};
 use crate::IntervalLogger;
 
-use super::autotuner::{DraftOutcome, SpeculativeAutotuner};
+use super::autotuner::{DraftOutcome, DraftPopulation, SpeculativeAutotuner, PLAIN_DEPTH};
 use super::cache::{SpeculativeCacheAccess, SpeculativeCacheGuard, SpeculativeCacheOutcome};
+#[cfg(feature = "cuda")]
+use super::proposer::SpeculativeProposePrepareCtx;
 use super::proposer::{
-    SpeculativeCommitRow, SpeculativeProposalBatch, SpeculativeProposalDistribution,
-    SpeculativeProposeBatchCtx, SpeculativeProposePreparation, SpeculativeProposePrepareCtx,
-    SpeculativeTokens,
+    SpeculativeCommitRow, SpeculativeProposalDistribution, SpeculativeProposeBatchCtx,
+    SpeculativeProposePreparation, SpeculativeSkipCtx, SpeculativeTokens,
 };
 use super::staging::{staged_batch_state, StagedBatchState};
 #[cfg(feature = "cuda")]
@@ -30,7 +31,7 @@ use super::verifier::{
 use super::verifier::{
     finish_verified_step, DeviceVerification, VerificationInput, VerificationOutcome,
 };
-use super::{SpeculativeBatchObservation, SpeculativeBatchPlan};
+use super::{SpeculativeBatchObservation, SpeculativeBatchPlan, SpeculativeTargetMixin};
 
 struct PreparedVerification {
     base_len: usize,
@@ -97,31 +98,11 @@ fn commit_then_publish_verified_batch<T>(
 }
 
 pub trait SpeculativePipelineExt: Pipeline {
-    fn has_speculative_proposer(&self) -> bool;
+    fn speculative_model(&self) -> &dyn SpeculativeTargetMixin;
 
-    fn speculative_plan(&self, batch_size: usize) -> Option<SpeculativeBatchPlan>;
-
-    fn speculative_depth_candidates(&self) -> Vec<usize>;
+    fn speculative_model_mut(&mut self) -> &mut dyn SpeculativeTargetMixin;
 
     fn speculative_autotuner(&self) -> &std::sync::Mutex<SpeculativeAutotuner>;
-
-    fn speculative_observe(&self, observation: SpeculativeBatchObservation);
-
-    fn speculative_bypass(&mut self, seq_ids: &[usize]) -> Result<()>;
-
-    fn speculative_target_hiddens(&self, rows: &[(usize, usize)]) -> Result<Option<Tensor>>;
-
-    fn speculative_propose(
-        &mut self,
-        ctx: SpeculativeProposeBatchCtx<'_>,
-    ) -> Result<Option<SpeculativeProposalBatch>>;
-
-    fn speculative_prepare_propose(
-        &mut self,
-        ctx: SpeculativeProposePrepareCtx<'_>,
-    ) -> Result<Option<Box<dyn SpeculativeProposePreparation>>>;
-
-    fn speculative_commit(&mut self, rows: &[SpeculativeCommitRow]) -> Result<()>;
 
     fn build_speculative_verify_inputs(&self, input_meta: InputMetadata) -> Result<Box<dyn Any>>;
 
@@ -131,23 +112,42 @@ pub trait SpeculativePipelineExt: Pipeline {
     ) -> &std::sync::Mutex<Option<crate::speculative::CudaSparseRejectionWorkspace>>;
 }
 
+// An adapter moves the target away from what the drafter learned, so its sequences are tuned apart.
+fn draft_population(seq: &Sequence) -> DraftPopulation {
+    seq.adapter_lease().map_or(DraftPopulation::BASE, |lease| {
+        DraftPopulation::adapter(lease.slot())
+    })
+}
+
+// A proposer is its own network; target layers it borrows run without the request's adapter rows.
+fn run_proposer<T>(
+    model: &mut dyn SpeculativeTargetMixin,
+    f: impl FnOnce(&mut dyn SpeculativeTargetMixin) -> T,
+) -> T {
+    mistralrs_quant::without_lora_execution(|| f(model))
+}
+
 /// The model's plan for this step, at the depth the autotuner picks for these sequences.
 fn plan_speculative_step<P>(
     target: &P,
     seq_ids: &[usize],
+    populations: &[DraftPopulation],
     depth_hint: Option<usize>,
 ) -> Option<SpeculativeBatchPlan>
 where
     P: SpeculativePipelineExt,
 {
-    let mut plan = target.speculative_plan(seq_ids.len())?;
-    let candidates = target.speculative_depth_candidates();
+    let mut plan = target.speculative_model().speculative_plan(seq_ids.len())?;
+    let candidates = target.speculative_model().speculative_depth_candidates();
     let mut tuner = target
         .speculative_autotuner()
         .lock()
         .expect("speculative autotuner poisoned");
     tuner.set_candidates(&candidates);
     if tuner.is_active() && plan.proposal_len > 0 {
+        for (seq_id, population) in seq_ids.iter().zip(populations) {
+            tuner.enroll(*seq_id, *population);
+        }
         plan.proposal_len = tuner.choose_with_hint(seq_ids, plan.proposal_len, depth_hint);
     }
     Some(plan)
@@ -187,7 +187,10 @@ where
     #[cfg(not(feature = "cuda"))]
     let _ = batched_logits;
 
-    if !target.has_speculative_proposer() || seqs.is_empty() || logits.len() != seqs.len() {
+    if !target.speculative_model().has_speculative_proposer()
+        || seqs.is_empty()
+        || logits.len() != seqs.len()
+    {
         clear_staged_speculative_tokens(seqs);
         return Ok(false);
     }
@@ -215,11 +218,17 @@ where
             trim_mixed_staged_allocations(seqs, cache)?;
             clear_staged_speculative_tokens(seqs);
             let seq_ids = seqs.iter().map(|seq| *seq.id()).collect::<Vec<_>>();
-            let Some(plan) = plan_speculative_step(target, &seq_ids, depth_hint) else {
+            let populations = seqs
+                .iter()
+                .map(|seq| draft_population(seq))
+                .collect::<Vec<_>>();
+            finish_plain_step(target, &seq_ids, logits)?;
+            let Some(plan) = plan_speculative_step(target, &seq_ids, &populations, depth_hint)
+            else {
                 return Ok(false);
             };
             if plan.proposal_len == 0 {
-                mark_batch_bypassed(target, seqs)?;
+                skip_decoded_batch(target, seqs, &seq_ids)?;
                 return Ok(false);
             }
             bootstrap_staged_batch(
@@ -237,13 +246,18 @@ where
         }
         StagedBatchState::None => {
             let seq_ids = seqs.iter().map(|seq| *seq.id()).collect::<Vec<_>>();
-            let Some(plan) =
-                plan_speculative_step(target, &seq_ids, seqs[0].speculative_depth_hint())
+            let populations = seqs
+                .iter()
+                .map(|seq| draft_population(seq))
+                .collect::<Vec<_>>();
+            finish_plain_step(target, &seq_ids, logits)?;
+            let depth_hint = seqs[0].speculative_depth_hint();
+            let Some(plan) = plan_speculative_step(target, &seq_ids, &populations, depth_hint)
             else {
                 return Ok(false);
             };
             if plan.proposal_len == 0 {
-                mark_batch_bypassed(target, seqs)?;
+                skip_decoded_batch(target, seqs, &seq_ids)?;
                 return Ok(false);
             }
             bootstrap_staged_batch(
@@ -477,10 +491,12 @@ where
                     .iter()
                     .map(|idx| (*idx, staged_len + 1))
                     .collect::<Vec<_>>();
-                target.speculative_prepare_propose(SpeculativeProposePrepareCtx {
-                    seq_ids: &seq_ids,
-                    base_lens: &base_lens,
-                    target_rows: &target_rows,
+                run_proposer(target.speculative_model_mut(), |model| {
+                    model.speculative_prepare_propose(SpeculativeProposePrepareCtx {
+                        seq_ids: &seq_ids,
+                        base_lens: &base_lens,
+                        target_rows: &target_rows,
+                    })
                 })
             } else {
                 Ok(None)
@@ -577,7 +593,11 @@ where
         .collect::<Vec<_>>();
     commit_then_publish_verified_batch(
         target,
-        |target| target.speculative_commit(&commit_rows),
+        |target| {
+            target
+                .speculative_model_mut()
+                .speculative_commit(&commit_rows)
+        },
         |target| {
             for (seq, outcome) in seqs.iter_mut().zip(outcomes.iter()) {
                 if let Some(outcome) = outcome {
@@ -649,13 +669,15 @@ where
         }
     }
     if num_drafts > 0 {
-        target.speculative_observe(SpeculativeBatchObservation {
-            batch_size: seqs.len(),
-            proposal_len: staged_len,
-            accepted_drafts: num_accepted_tokens,
-            sequences: num_drafts,
-            proposed_drafts: num_draft_tokens,
-        });
+        target
+            .speculative_model()
+            .speculative_observe(SpeculativeBatchObservation {
+                batch_size: seqs.len(),
+                proposal_len: staged_len,
+                accepted_drafts: num_accepted_tokens,
+                sequences: num_drafts,
+                proposed_drafts: num_draft_tokens,
+            });
     }
     for (idx, outcome) in outcomes.iter().enumerate() {
         let Some(outcome) = outcome else {
@@ -723,14 +745,33 @@ where
         .map(|idx| *seqs[*idx].id())
         .collect::<Vec<_>>();
     let depth_hint = seqs[active_indices[0]].speculative_depth_hint();
-    let Some(plan) = plan.or_else(|| plan_speculative_step(target, &seq_ids, depth_hint)) else {
-        target.speculative_bypass(&seq_ids)?;
+    let Some(plan) = plan.or_else(|| {
+        let populations = active_indices
+            .iter()
+            .map(|idx| draft_population(seqs[*idx]))
+            .collect::<Vec<_>>();
+        plan_speculative_step(target, &seq_ids, &populations, depth_hint)
+    }) else {
+        target
+            .speculative_model_mut()
+            .speculative_bypass(&seq_ids)?;
         clear_active_staged(seqs, active_indices);
         return Ok(());
     };
     let proposal_len = plan.proposal_len;
     if proposal_len == 0 {
-        target.speculative_bypass(&seq_ids)?;
+        let target_rows = hidden_rows
+            .iter()
+            .map(|(batch_idx, accepted)| (*batch_idx, accepted + 1))
+            .collect::<Vec<_>>();
+        skip_speculative_step(
+            target,
+            SpeculativeSkipCtx {
+                seq_ids: &seq_ids,
+                base_lens,
+                target_rows: &target_rows,
+            },
+        )?;
         clear_active_staged(seqs, active_indices);
         return Ok(());
     }
@@ -743,16 +784,23 @@ where
         cache.can_stage_proposal(&sequences, base_lens, proposal_len)
     };
     if !can_stage {
-        target.speculative_bypass(&seq_ids)?;
+        target
+            .speculative_model_mut()
+            .speculative_bypass(&seq_ids)?;
         clear_active_staged(seqs, active_indices);
         return Ok(());
     }
 
     let target_hiddens = if plan.needs_target_hiddens {
-        match target.speculative_target_hiddens(hidden_rows)? {
+        match target
+            .speculative_model()
+            .speculative_target_hiddens(hidden_rows)?
+        {
             Some(hidden) => Some(hidden),
             None => {
-                target.speculative_bypass(&seq_ids)?;
+                target
+                    .speculative_model_mut()
+                    .speculative_bypass(&seq_ids)?;
                 clear_active_staged(seqs, active_indices);
                 return Ok(());
             }
@@ -776,7 +824,7 @@ where
             .lock()
             .expect("speculative autotuner poisoned")
             .begin_step(&seq_ids, proposal_len, started);
-        target.speculative_propose(SpeculativeProposeBatchCtx {
+        let ctx = SpeculativeProposeBatchCtx {
             proposal_len,
             sampled_tokens,
             sampled_tokens_emitted: true,
@@ -788,6 +836,9 @@ where
             target_rows: &target_rows,
             preparation,
             rng: rng.clone(),
+        };
+        run_proposer(target.speculative_model_mut(), |model| {
+            model.speculative_propose(ctx)
         })?
     };
 
@@ -797,7 +848,9 @@ where
             .lock()
             .expect("speculative autotuner poisoned")
             .cancel_step();
-        target.speculative_bypass(&seq_ids)?;
+        target
+            .speculative_model_mut()
+            .speculative_bypass(&seq_ids)?;
         clear_active_staged(seqs, active_indices);
         return Ok(());
     };
@@ -824,18 +877,62 @@ where
             .lock()
             .expect("speculative autotuner poisoned")
             .cancel_step();
-        target.speculative_bypass(&bypassed)?;
+        target
+            .speculative_model_mut()
+            .speculative_bypass(&bypassed)?;
     }
 
     Ok(())
 }
 
-fn mark_batch_bypassed<P>(target: &mut P, seqs: &[&mut Sequence]) -> Result<()>
+// Forwards return before the device finishes; sampling waits for these logits right after anyway.
+fn finish_plain_step<P>(target: &P, seq_ids: &[usize], logits: &[Tensor]) -> Result<()>
 where
     P: SpeculativePipelineExt,
 {
-    let seq_ids = seqs.iter().map(|seq| *seq.id()).collect::<Vec<_>>();
-    target.speculative_bypass(&seq_ids)
+    let mut tuner = target
+        .speculative_autotuner()
+        .lock()
+        .expect("speculative autotuner poisoned");
+    if tuner.times_plain_steps() {
+        logits[0].device().synchronize()?;
+        tuner.record_plain_step(std::time::Instant::now(), seq_ids);
+    }
+    Ok(())
+}
+
+fn skip_speculative_step<P>(target: &mut P, ctx: SpeculativeSkipCtx<'_>) -> Result<()>
+where
+    P: SpeculativePipelineExt,
+{
+    target
+        .speculative_autotuner()
+        .lock()
+        .expect("speculative autotuner poisoned")
+        .begin_step(ctx.seq_ids, PLAIN_DEPTH, std::time::Instant::now());
+    run_proposer(target.speculative_model_mut(), |model| {
+        model.speculative_skip_step(ctx)
+    })
+}
+
+// Skips drafting after a forward that decoded one token for every sequence.
+fn skip_decoded_batch<P>(target: &mut P, seqs: &[&mut Sequence], seq_ids: &[usize]) -> Result<()>
+where
+    P: SpeculativePipelineExt,
+{
+    let base_lens = seqs
+        .iter()
+        .map(|seq| seq.get_toks().len())
+        .collect::<Vec<_>>();
+    let target_rows = (0..seqs.len()).map(|row| (row, 1)).collect::<Vec<_>>();
+    skip_speculative_step(
+        target,
+        SpeculativeSkipCtx {
+            seq_ids,
+            base_lens: &base_lens,
+            target_rows: &target_rows,
+        },
+    )
 }
 
 fn clear_active_staged(seqs: &mut [&mut Sequence], active_indices: &[usize]) {
@@ -852,9 +949,49 @@ mod tests {
 
     use super::{
         commit_then_publish_verified_batch, complete_after_preparation,
-        materialize_prepared_proposals, PreparedVerification,
+        materialize_prepared_proposals, run_proposer, PreparedVerification,
     };
-    use crate::speculative::SpeculativeTokens;
+    use crate::speculative::{SpeculativeSkipCtx, SpeculativeTargetMixin, SpeculativeTokens};
+
+    #[derive(Default)]
+    struct ProposerProbe {
+        saw_adapter_rows: Vec<bool>,
+    }
+
+    impl SpeculativeTargetMixin for ProposerProbe {
+        fn speculative_skip_step(
+            &mut self,
+            _ctx: SpeculativeSkipCtx<'_>,
+        ) -> candle_core::Result<()> {
+            self.saw_adapter_rows
+                .push(mistralrs_quant::has_active_lora_execution());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn proposers_run_outside_the_target_adapter_scope() -> candle_core::Result<()> {
+        let registry = mistralrs_quant::LoraLayerRegistry::new();
+        let verify_rows = vec![Some(1); 4];
+        let execution = std::sync::Arc::new(mistralrs_quant::LoraExecution::new(
+            registry.runtime_id(),
+            verify_rows,
+        ));
+        let mut probe = ProposerProbe::default();
+        let skip = || SpeculativeSkipCtx {
+            seq_ids: &[7],
+            base_lens: &[12],
+            target_rows: &[(0, 1)],
+        };
+        mistralrs_quant::with_lora_execution(Some(execution), || {
+            probe.speculative_skip_step(skip())?;
+            run_proposer(&mut probe, |model| model.speculative_skip_step(skip()))?;
+            assert!(mistralrs_quant::has_active_lora_execution());
+            candle_core::Result::Ok(())
+        })?;
+        assert_eq!(probe.saw_adapter_rows, [true, false]);
+        Ok(())
+    }
 
     #[test]
     fn materializes_device_proposals_as_one_batch() -> candle_core::Result<()> {

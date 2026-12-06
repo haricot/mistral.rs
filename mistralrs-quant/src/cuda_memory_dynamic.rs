@@ -5,6 +5,15 @@ pub fn prefault_mapped_memory(bytes:&[u8],device:&Device)->Result<bool>{
     mistralrs_kernel_runtime::mapped_memory::prefault_mapped_memory(bytes,device,crate::dkr_cuda::catalog)
 }
 
+pub fn stream_capturing(device: &candle_core::CudaDevice) -> bool {
+    use candle_core::cuda::cudarc::driver::{result, sys};
+    let stream = device.cuda_stream();
+    matches!(
+        unsafe { result::stream::is_capturing(stream.cu_stream()) },
+        Ok(status) if status != sys::CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

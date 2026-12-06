@@ -8,11 +8,13 @@
 #else
 #define GDN_CHECKPOINT_ENTRY __global__
 #endif
+#ifndef MISTRALRS_CORE_ABI_H
 constexpr int GDN_SPEC_CHECKPOINT_MAX_CONV_WIDTH = 16;
+constexpr int GDN_SPEC_COMMIT_MAX_K = 256;
+#endif
 constexpr uint32_t GDN_SPEC_CHECKPOINT_PAD_SLOT = 0xffffffffu;
 
 constexpr int GDN_SPEC_COMMIT_WARPS = 4;
-constexpr int GDN_SPEC_COMMIT_MAX_K = 256;
 
 template <typename T>
 GDN_CHECKPOINT_ENTRY void gdn_speculative_conv_state_commit_kernel(

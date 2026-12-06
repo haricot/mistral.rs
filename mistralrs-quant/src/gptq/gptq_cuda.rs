@@ -12,7 +12,7 @@ use std::{cell::RefCell, collections::HashMap};
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle_core::{
     cuda::cudarc::{cublas::{result::hgemm, sys::cublasOperation_t}, driver::CudaSlice},
-    WrapErr,
+    cuda_backend::WrapErr,
 };
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle_core::{cuda::{cudarc::driver::DevicePtr,CudaStorageSlice},CudaStorage,Storage};

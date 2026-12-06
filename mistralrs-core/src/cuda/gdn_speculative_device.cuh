@@ -14,12 +14,15 @@
 #define GDN_SPEC_WARP(N) __global__ __launch_bounds__(N)
 #endif
 
+#ifndef MISTRALRS_CORE_ABI_H
 constexpr int GDN_SPEC_CHECKPOINT_MAX_K = 256;
+constexpr int GDN_SPEC_FUSED_MAX_TOKENS = 8;
+constexpr int GDN_DEFERRED_STATE_DEPTH = 4;
+#endif
 constexpr int GDN_SPEC_CHECKPOINT_VALUE_TILE = 32;
 constexpr int GDN_SPEC_CHECKPOINT_WARPS = 4;
 constexpr int GDN_SPEC_CHECKPOINT_VALUES_PER_WARP =
     GDN_SPEC_CHECKPOINT_VALUE_TILE / GDN_SPEC_CHECKPOINT_WARPS;
-constexpr int GDN_SPEC_FUSED_MAX_TOKENS = 8;
 constexpr int GDN_SPEC_FUSED_THREADS = 256;
 constexpr int GDN_SPEC_FUSED_WARPS = GDN_SPEC_FUSED_THREADS / 32;
 constexpr int GDN_SPEC_FUSED_VALUE_CHUNK = 32;
@@ -30,7 +33,6 @@ constexpr int GDN_SPEC_FUSED_VALUES_PER_WARP =
 // Paired reductions favor 16-bit states and underfilled or saturated F32 grids; serial sustains mid-grid bandwidth.
 constexpr int GDN_SPEC_FUSED_PAIR_LOW_GRID_MAX = 144;
 constexpr int GDN_SPEC_FUSED_PAIR_HIGH_GRID_MIN = 768;
-constexpr int GDN_DEFERRED_STATE_DEPTH = 4;
 
 __device__ __forceinline__ float gdn_spec_softplus(float value) {
   return value > 20.0f

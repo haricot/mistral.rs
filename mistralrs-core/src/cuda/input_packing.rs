@@ -99,9 +99,7 @@ impl CustomOp1 for CompletionInputPackOp {
         drop(staged_guards);
         drop(host_guard);
         #[cfg(not(feature = "dkr-static-closure-probe"))]
-        if status != 0 {
-            candle_core::bail!("pack_completion_input_u32 failed with status {status}")
-        }
+        crate::cuda::check_launch("pack_completion_input_u32", status)?;
         Ok((
             CudaStorage::wrap_cuda_slice(output, device.clone()),
             (self.batch, row_width).into(),
@@ -266,7 +264,6 @@ mod tests {
     use candle_core::{Device, IndexOp};
 
     #[test]
-    #[ignore = "requires CUDA"]
     fn packs_current_and_staged_tokens_in_one_launch() -> Result<()> {
         let device = Device::new_cuda(0)?;
         for batch in [1usize, 23, 24, 25, 48, 49, 64, 65] {
@@ -291,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires CUDA"]
     fn pads_decode_input_by_aliasing_row_zero_values() -> Result<()> {
         #[cfg(feature="dkr-input-pad")]
         let _dkr_runtime_evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;

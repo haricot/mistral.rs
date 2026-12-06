@@ -27,6 +27,13 @@ pub struct SpeculativeProposePrepareCtx<'a> {
     pub target_rows: &'a [(usize, usize)],
 }
 
+/// A step that decodes without drafting; `target_rows` reads like `SpeculativeProposeBatchCtx::target_rows`.
+pub struct SpeculativeSkipCtx<'a> {
+    pub seq_ids: &'a [usize],
+    pub base_lens: &'a [usize],
+    pub target_rows: &'a [(usize, usize)],
+}
+
 pub enum SpeculativeKvCache<'a> {
     Paged {
         metadata: &'a PagedAttentionMeta,
@@ -546,42 +553,41 @@ mod cuda_draft_sampling_tests {
         )
         .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        Sequence::new_waiting(
-            vec![0, 0],
-            "prompt".to_string(),
-            0,
-            0,
-            0,
-            tx,
+        Sequence::new_waiting(crate::sequence::SequenceInit {
+            tokens: vec![0, 0],
+            prompt: "prompt".to_string(),
+            id: 0,
+            timestamp: 0,
+            layers: 0,
+            responder: tx,
             sampler,
-            vec![],
-            vec![],
-            None,
-            false,
-            false,
-            Arc::new(tokio::sync::Mutex::new(SequenceGroup::new(
+            stop_tokens: vec![],
+            stop_strings: vec![],
+            max_len: None,
+            return_logprobs: false,
+            is_xlora: false,
+            group: Arc::new(tokio::sync::Mutex::new(SequenceGroup::new(
                 1, false, true, None,
             ))),
-            0,
-            0,
-            SequenceRecognizer::None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            SeqStepType::PromptAndDecode,
-            None,
-            None,
-            None,
-            false,
-            false,
-            vec![],
-            None,
-        )
+            response_index: 0,
+            creation_time: 0,
+            recognizer: SequenceRecognizer::None,
+            suffix: None,
+            prefix: None,
+            input_images: None,
+            input_audios: None,
+            input_videos: None,
+            tool_call_state: None,
+            image_gen_response_format: None,
+            sequence_stepping_type: SeqStepType::PromptAndDecode,
+            diffusion_params: None,
+            image_gen_save_file: None,
+            seq_preallocated_cache: None,
+            return_raw_logits: false,
+            ignore_eos: false,
+            eos_tokens: vec![],
+            sampling_seed: None,
+        })
     }
 
     #[test]

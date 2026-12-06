@@ -22,10 +22,7 @@ pub(crate) mod mm_prefix;
 pub(crate) mod plan;
 mod scales;
 mod scheduler;
-#[cfg(any(
-    test,
-    all(feature = "cuda", feature = "flash-attn", target_family = "unix")
-))]
+#[cfg(any(test, cuda_flash_attn))]
 pub(crate) mod windowed_pool;
 pub const _PAD_SLOT_ID: i64 = -1;
 
@@ -39,8 +36,8 @@ use candle_core::{DType, Device};
 pub(crate) use config::AttentionFeaturesConfig;
 pub(crate) use config::{with_attention_features, with_legacy_fp8_backend};
 pub use config::{
-    HybridPagedKvCacheConfig, KvCacheLayout, KvCacheTopology, ModelConfigLike, ModelConfigMetadata,
-    PrefixPrefillAttentionFeatures,
+    CustomAttentionShape, HybridPagedKvCacheConfig, KvCacheLayout, KvCacheTopology,
+    ModelConfigLike, ModelConfigMetadata, PrefixPrefillAttentionFeatures,
 };
 pub use kv_cache_manager::KVCacheManager;
 pub use layers::PagedAttention;

@@ -1,9 +1,9 @@
-#[cfg(any(all(feature = "cuda", target_family = "unix"), feature = "metal"))]
+#[cfg(any(cuda_unix, feature = "metal"))]
 pub mod paged_attention;
-#[cfg(any(all(feature = "cuda", target_family = "unix"), feature = "metal"))]
+#[cfg(any(cuda_unix, feature = "metal"))]
 pub use paged_attention::PagedAttention;
 
-#[cfg(not(any(all(feature = "cuda", target_family = "unix"), feature = "metal")))]
+#[cfg(not(any(cuda_unix, feature = "metal")))]
 pub mod paged_attention {
     use candle_core::{Device, Result, Tensor};
 
@@ -79,6 +79,17 @@ pub mod paged_attention {
             candle_core::bail!("Paged attention requires the CUDA or Metal feature flags.");
         }
 
+        pub fn gather_kv(
+            &self,
+            _key_cache: &Tensor,
+            _value_cache: &Tensor,
+            _block_tables: &Tensor,
+            _kv_lens: &[usize],
+            _dtype: candle_core::DType,
+        ) -> Result<(Tensor, Tensor)> {
+            candle_core::bail!("Paged attention requires the CUDA or Metal feature flags.");
+        }
+
         #[allow(unused_variables)]
         pub fn gather_canvas_kv(
             &self,
@@ -109,5 +120,5 @@ pub mod paged_attention {
     }
 }
 
-#[cfg(not(any(all(feature = "cuda", target_family = "unix"), feature = "metal")))]
+#[cfg(not(any(cuda_unix, feature = "metal")))]
 pub use paged_attention::PagedAttention;

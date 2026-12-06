@@ -134,7 +134,6 @@ mod tests {
     use candle_core::Device;
 
     #[test]
-    #[ignore = "requires CUDA"]
     fn copies_selected_rows_in_place() -> Result<()> {
         let device = Device::new_cuda(0)?;
         let expected = vec![
@@ -152,6 +151,21 @@ mod tests {
             device.synchronize()?;
             assert_eq!(dst.to_dtype(DType::F32)?.to_vec2::<f32>()?, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_the_destination_alone_for_skipped_rows() -> Result<()> {
+        let device = Device::new_cuda(0)?;
+        let src = Tensor::from_vec(vec![1f32, 2., 3., 4., 5., 6.], (2, 3), &device)?;
+        let dst = Tensor::zeros((2, 3), DType::F32, &device)?;
+        let rows = Tensor::from_vec(vec![crate::cuda::gdn::GDN_PAD_SLOT, 1], (2,), &device)?;
+        copy_rows(&src, &dst, &rows)?;
+        device.synchronize()?;
+        assert_eq!(
+            dst.to_vec2::<f32>()?,
+            vec![vec![0., 0., 0.], vec![4., 5., 6.]]
+        );
         Ok(())
     }
 }

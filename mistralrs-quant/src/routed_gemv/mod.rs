@@ -8,10 +8,34 @@ use crate::{GluActivationType, QuantMethod};
 mod cuda;
 #[cfg(feature = "dkr-routed-quant")]
 mod dynamic;
+#[cfg(feature = "metal")]
+mod metal;
+#[cfg(any(feature = "metal", test))]
+pub(crate) mod metal_abi;
+#[cfg(all(test, feature = "metal"))]
+mod metal_tests;
+#[cfg(all(
+    test,
+    any(
+        all(feature = "cuda", not(feature = "dkr-static-closure-probe")),
+        feature = "metal"
+    )
+))]
+mod test_support;
 #[cfg(all(test, feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 mod tests;
 
-/// How a routed expert stack is packed; each variant has one CUDA codec.
+// Escape hatch: `0` sends every format back to its own gather kernels.
+#[cfg(any(feature = "cuda", feature = "metal"))]
+const ENABLE_ENV: &str = "MISTRALRS_ROUTED_GEMV";
+
+#[cfg(any(feature = "cuda", feature = "metal"))]
+fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var(ENABLE_ENV).map_or(true, |value| value != "0"))
+}
+
+/// How a routed expert stack is packed; each variant has one CUDA codec, `Mxfp4` and `Afq` also a Metal one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutedCodec {
     /// E2M1 `[E, N, K/2]`, E4M3 per-16 scales, f32 `[E, N]` global multipliers.
@@ -31,7 +55,7 @@ pub enum RoutedCodec {
 
 /// A packed expert stack as one routed GEMV codec sees it; all tensors stay on the weights' device.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "cuda", feature = "metal")), allow(dead_code))]
 pub struct RoutedWeights {
     pub(crate) codec: RoutedCodec,
     pub(crate) data: Tensor,
@@ -102,8 +126,12 @@ pub fn try_routed_gather(
         return Ok(Some(output));
     }
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
-    if x.device().is_cuda() && cuda::enabled() {
+    if x.device().is_cuda() && enabled() {
         return cuda::gather(x, indices, weights);
+    }
+    #[cfg(feature = "metal")]
+    if x.device().is_metal() && enabled() {
+        return metal::gather(x, indices, weights);
     }
     let _ = (x, indices, weights);
     Ok(None)
@@ -124,7 +152,7 @@ pub fn try_routed_glu(
         return Ok(None);
     }
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
-    if x.device().is_cuda() && cuda::enabled() {
+    if x.device().is_cuda() && enabled() {
         return cuda::glu(x, indices, &gate, &up, activation);
     }
     let _ = (x, indices, activation);
@@ -146,7 +174,7 @@ pub fn try_routed_ffn(
         return Ok(None);
     };
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
-    if x.device().is_cuda() && cuda::enabled() {
+    if x.device().is_cuda() && enabled() {
         let Some(intermediate) = try_routed_glu(x, indices, gate, up, activation)? else {
             return Ok(None);
         };
