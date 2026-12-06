@@ -1,8 +1,12 @@
 //! Strict mapped-memory preparation. Capability checks precede catalogue admission.
-use candle_core::{Device,Result};
+use candle_core::{Device, Result};
 
-pub fn prefault_mapped_memory(bytes:&[u8],device:&Device)->Result<bool>{
-    mistralrs_kernel_runtime::mapped_memory::prefault_mapped_memory(bytes,device,crate::dkr_cuda::catalog)
+pub fn prefault_mapped_memory(bytes: &[u8], device: &Device) -> Result<bool> {
+    mistralrs_kernel_runtime::mapped_memory::prefault_mapped_memory(
+        bytes,
+        device,
+        crate::dkr_cuda::catalog,
+    )
 }
 
 pub fn stream_capturing(device: &candle_core::CudaDevice) -> bool {
@@ -18,7 +22,7 @@ pub fn stream_capturing(device: &candle_core::CudaDevice) -> bool {
 mod tests {
     use super::*;
     use candle_core::cuda::cudarc::driver::sys;
-    const PREFAULT_STRIDE_BYTES:usize=4096;
+    const PREFAULT_STRIDE_BYTES: usize = 4096;
 
     const PATTERN: u8 = 137;
 

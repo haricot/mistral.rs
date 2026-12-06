@@ -10,10 +10,10 @@
 //! - Static shared memory for block-level reduction
 //! - Supports batch sizes 1-8 efficiently
 
-#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
-mod ffi;
 #[cfg(feature = "dkr-gemv")]
 mod dynamic;
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+mod ffi;
 
 #[cfg(feature = "cuda")]
 use candle_core::{
@@ -319,15 +319,15 @@ pub fn gemv(x: &Tensor, w: &Tensor, bias: Option<&Tensor>) -> Result<Tensor> {
     // External DKR route is opt-in. The original static path remains the
     // fallback for noncontiguous/special layouts and unported cases.
     #[cfg(feature = "dkr-gemv")]
-    if let Some(result) = dynamic::try_gemv(
-        x, w, bias, batch_size, m, k, &output_shape,
-    )? {
+    if let Some(result) = dynamic::try_gemv(x, w, bias, batch_size, m, k, &output_shape)? {
         return Ok(result);
     }
 
     #[cfg(feature = "dkr-static-closure-probe")]
     {
-        candle_core::bail!("DKR_STATIC_CLOSURE: dense GEMV signature not admitted by typed catalogue");
+        candle_core::bail!(
+            "DKR_STATIC_CLOSURE: dense GEMV signature not admitted by typed catalogue"
+        );
     }
     // Legacy dispatch is excluded from the diagnostic no-producer build.
     #[cfg(not(feature = "dkr-static-closure-probe"))]

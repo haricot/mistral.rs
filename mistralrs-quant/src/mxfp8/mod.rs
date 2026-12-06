@@ -339,8 +339,10 @@ impl QuantMethod for Mxfp8Linear {
             }
         }
         #[cfg(feature = "dkr-static-closure-probe")]
-        if input.device().is_cuda(){
-            candle_core::bail!("DKR_STATIC_CLOSURE: MXFP8 routed signature not admitted by typed catalogue");
+        if input.device().is_cuda() {
+            candle_core::bail!(
+                "DKR_STATIC_CLOSURE: MXFP8 routed signature not admitted by typed catalogue"
+            );
         }
         let input = input
             .contiguous()?

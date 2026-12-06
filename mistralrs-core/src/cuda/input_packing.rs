@@ -79,9 +79,14 @@ impl CustomOp1 for CompletionInputPackOp {
         let staged_width = i32::try_from(self.staged_width).map_err(candle_core::Error::wrap)?;
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            super::attention_prep_dynamic::pack_completion(&candle_core::Device::Cuda(device.clone()),
-                host_ptr,&staged_ptrs.iter().map(|&p|p as u64).collect::<Vec<_>>(),output_ptr,
-                self.host_width,self.staged_width)?;
+            super::attention_prep_dynamic::pack_completion(
+                &candle_core::Device::Cuda(device.clone()),
+                host_ptr,
+                &staged_ptrs.iter().map(|&p| p as u64).collect::<Vec<_>>(),
+                output_ptr,
+                self.host_width,
+                self.staged_width,
+            )?;
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         let status = unsafe {
@@ -289,7 +294,7 @@ mod tests {
 
     #[test]
     fn pads_decode_input_by_aliasing_row_zero_values() -> Result<()> {
-        #[cfg(feature="dkr-input-pad")]
+        #[cfg(feature = "dkr-input-pad")]
         let _dkr_runtime_evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;
         let device = Device::new_cuda(0)?;
         let input = Tensor::new(&[[8u32, 9], [1, 2], [3, 4]], &device)?.narrow(0, 1, 2)?;
@@ -307,8 +312,7 @@ mod tests {
     fn dkr_input_pad_gpu() -> Result<()> {
         let _dkr_runtime_evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;
         let device = Device::new_cuda(0)?;
-        let input = Tensor::new(&[[8u32, 9], [1, 2], [3, 4]], &device)?
-            .narrow(0, 1, 2)?;
+        let input = Tensor::new(&[[8u32, 9], [1, 2], [3, 4]], &device)?.narrow(0, 1, 2)?;
         let output = pad_decode_input(&input, 5)?;
         device.synchronize()?;
         assert_eq!(
@@ -317,5 +321,4 @@ mod tests {
         );
         Ok(())
     }
-
 }

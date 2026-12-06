@@ -180,18 +180,25 @@ fn f32_workspace_ensure(
 }
 
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(super) fn typed_q8_workspace(dev:&CudaDevice,bytes:usize)->Result<std::sync::MutexGuard<'static,U8WorkspaceSlot>>{
-    u8_workspace_ensure(&MOE_DECODE_Q8_WORKSPACE,dev,bytes)
+pub(super) fn typed_q8_workspace(
+    dev: &CudaDevice,
+    bytes: usize,
+) -> Result<std::sync::MutexGuard<'static, U8WorkspaceSlot>> {
+    u8_workspace_ensure(&MOE_DECODE_Q8_WORKSPACE, dev, bytes)
 }
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(super) fn typed_decode_workspaces(dev:&CudaDevice,bytes:usize,elements:usize)->Result<(
-    std::sync::MutexGuard<'static,U8WorkspaceSlot>,
-    std::sync::MutexGuard<'static,F32WorkspaceSlot>,
-)>{
+pub(super) fn typed_decode_workspaces(
+    dev: &CudaDevice,
+    bytes: usize,
+    elements: usize,
+) -> Result<(
+    std::sync::MutexGuard<'static, U8WorkspaceSlot>,
+    std::sync::MutexGuard<'static, F32WorkspaceSlot>,
+)> {
     // Same lock order, device/stream key and retirement policy as the historical pipeline.
-    let q=u8_workspace_ensure(&MOE_DECODE_Q8_WORKSPACE,dev,bytes)?;
-    let f=f32_workspace_ensure(&MOE_DECODE_F32_WORKSPACE,dev,elements)?;
-    Ok((q,f))
+    let q = u8_workspace_ensure(&MOE_DECODE_Q8_WORKSPACE, dev, bytes)?;
+    let f = f32_workspace_ensure(&MOE_DECODE_F32_WORKSPACE, dev, elements)?;
+    Ok((q, f))
 }
 
 fn ceil_div(p: usize, q: usize) -> usize {
@@ -558,7 +565,7 @@ fn indexed_moe_forward_fused_q8_1_input(
 /// Output tensor [batch, topk, n]
 #[cfg(feature = "dkr-static-closure-probe")]
 pub fn qtensor_indexed_moe_forward(qtensor: &QTensor, x: &Tensor, ids: &Tensor) -> Result<Tensor> {
-    super::fast_mmq::moe_dynamic::indexed(qtensor,x,ids)
+    super::fast_mmq::moe_dynamic::indexed(qtensor, x, ids)
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -646,7 +653,15 @@ pub fn moe_dispatch_build(
     topk: usize,
     dev: &CudaDevice,
 ) -> Result<(CudaSlice<u32>, CudaSlice<u32>, CudaSlice<u32>)> {
-    super::fast_mmq::moe_dynamic::dispatch(topk_ids_flat,0,total_assignments,num_experts,topk,1,dev)
+    super::fast_mmq::moe_dynamic::dispatch(
+        topk_ids_flat,
+        0,
+        total_assignments,
+        num_experts,
+        topk,
+        1,
+        dev,
+    )
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -708,13 +723,24 @@ pub unsafe fn moe_weighted_reduce_flat(
     topk: usize,
     dev: &CudaDevice,
 ) -> Result<Tensor> {
-    let (routes,hidden)=inputs.dims2()?;
-    if num_tokens.checked_mul(topk)!=Some(routes)||inputs.dtype()!=DType::F32||!inputs.device().same_device(&Device::Cuda(dev.clone())){
+    let (routes, hidden) = inputs.dims2()?;
+    if num_tokens.checked_mul(topk) != Some(routes)
+        || inputs.dtype() != DType::F32
+        || !inputs.device().same_device(&Device::Cuda(dev.clone()))
+    {
         candle_core::bail!("DKR flat reduction contract");
     }
-    unsafe{crate::moe::moe_weighted_reduce_raw(&inputs.reshape((num_tokens,topk,hidden))?,topk_weights as u64,DType::F32)}
+    unsafe {
+        crate::moe::moe_weighted_reduce_raw(
+            &inputs.reshape((num_tokens, topk, hidden))?,
+            topk_weights as u64,
+            DType::F32,
+        )
+    }
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+/// # Safety
+/// `topk_weights` must point to `num_tokens * topk` contiguous floats on `dev` and remain live until the launch completes.
 pub unsafe fn moe_weighted_reduce_flat(
     inputs: &Tensor,
     topk_weights: *const f32,
@@ -786,13 +812,24 @@ pub unsafe fn moe_weighted_reduce_flat_bf16(
     topk: usize,
     dev: &CudaDevice,
 ) -> Result<Tensor> {
-    let (routes,hidden)=inputs.dims2()?;
-    if num_tokens.checked_mul(topk)!=Some(routes)||inputs.dtype()!=DType::F32||!inputs.device().same_device(&Device::Cuda(dev.clone())){
+    let (routes, hidden) = inputs.dims2()?;
+    if num_tokens.checked_mul(topk) != Some(routes)
+        || inputs.dtype() != DType::F32
+        || !inputs.device().same_device(&Device::Cuda(dev.clone()))
+    {
         candle_core::bail!("DKR flat reduction contract");
     }
-    unsafe{crate::moe::moe_weighted_reduce_raw(&inputs.reshape((num_tokens,topk,hidden))?,topk_weights as u64,DType::BF16)}
+    unsafe {
+        crate::moe::moe_weighted_reduce_raw(
+            &inputs.reshape((num_tokens, topk, hidden))?,
+            topk_weights as u64,
+            DType::BF16,
+        )
+    }
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+/// # Safety
+/// `topk_weights` must point to `num_tokens * topk` contiguous floats on `dev` and remain live until the launch completes.
 pub unsafe fn moe_weighted_reduce_flat_bf16(
     inputs: &Tensor,
     topk_weights: *const f32,
@@ -946,12 +983,20 @@ pub fn moe_weighted_reduce_flat_same_dtype(
     topk: usize,
     dev: &CudaDevice,
 ) -> Result<Tensor> {
-    let (routes,hidden)=inputs.dims2()?;
-    if num_tokens.checked_mul(topk)!=Some(routes)||!inputs.device().same_device(&Device::Cuda(dev.clone())){
+    let (routes, hidden) = inputs.dims2()?;
+    if num_tokens.checked_mul(topk) != Some(routes)
+        || !inputs.device().same_device(&Device::Cuda(dev.clone()))
+    {
         candle_core::bail!("DKR flat reduction shape/device");
     }
-    let weights=topk_weights.to_dtype(DType::F32)?.reshape((num_tokens,topk))?;
-    crate::moe::moe_weighted_reduce(&inputs.reshape((num_tokens,topk,hidden))?,&weights,inputs.dtype())
+    let weights = topk_weights
+        .to_dtype(DType::F32)?
+        .reshape((num_tokens, topk))?;
+    crate::moe::moe_weighted_reduce(
+        &inputs.reshape((num_tokens, topk, hidden))?,
+        &weights,
+        inputs.dtype(),
+    )
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn moe_weighted_reduce_flat_same_dtype(
@@ -1036,8 +1081,11 @@ pub fn quantize_input_q8_1(xs: &Tensor, dev: &CudaDevice) -> Result<(CudaSlice<u
     let xs_contig = xs.contiguous()?;
     let num_rows = xs_contig.dim(0)?;
     let k = xs_contig.dim(1)?;
-    let k_padded = k.checked_add(q8_1::ROW_PADDING-1)
-        .ok_or_else(||candle_core::Error::msg("Q8_1 padding overflow"))?/q8_1::ROW_PADDING*q8_1::ROW_PADDING;
+    let k_padded = k
+        .checked_add(q8_1::ROW_PADDING - 1)
+        .ok_or_else(|| candle_core::Error::msg("Q8_1 padding overflow"))?
+        / q8_1::ROW_PADDING
+        * q8_1::ROW_PADDING;
     let y_size_in_bytes = q8_1_bytes_checked(num_rows, k_padded)?;
 
     // SAFETY: quantize kernel writes all elements up to k_padded per row
@@ -1053,7 +1101,7 @@ fn quantize_input_q8_1_into(
     input_quant: &mut CudaSlice<u8>,
     dev: &CudaDevice,
 ) -> Result<(usize, usize)> {
-    super::fast_mmvq::typed_encode_rows(xs_contig,input_quant,dev)
+    super::fast_mmvq::typed_encode_rows(xs_contig, input_quant, dev)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 fn quantize_input_q8_1_into(
@@ -1259,7 +1307,10 @@ impl<'a> IndexedMoeLoraDecode<'a> {
             return Ok(None);
         }
         #[cfg(feature = "dkr-static-closure-probe")]
-        if !indexed_moe_weight_dtype(gate_dtype)||!indexed_moe_weight_dtype(weights.down.dtype()){return Ok(None);}
+        if !indexed_moe_weight_dtype(gate_dtype) || !indexed_moe_weight_dtype(weights.down.dtype())
+        {
+            return Ok(None);
+        }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         let Some(gate_up_launch) = lora_gate_up_launcher(gate_dtype) else {
             return Ok(None);
@@ -1400,10 +1451,21 @@ impl<'a> IndexedMoeLoraDecode<'a> {
 
     #[cfg(feature = "dkr-static-closure-probe")]
     pub fn gate_up(&self, input: &Tensor) -> Result<Option<Tensor>> {
-        if moe_output_type(input.dtype()).is_none(){return Ok(None);}
-        let input=self.validate_input(input,self.routing.batch,self.hidden)?;
-        super::fast_mmvq::typed_lora_projection(self.weights.gate,Some(self.weights.up),&input,
-            self.routing.topk_ids,self.routing.batch,self.routing.topk,self.routing.num_experts,self.routing.dev).map(Some)
+        if moe_output_type(input.dtype()).is_none() {
+            return Ok(None);
+        }
+        let input = self.validate_input(input, self.routing.batch, self.hidden)?;
+        super::fast_mmvq::typed_lora_projection(
+            self.weights.gate,
+            Some(self.weights.up),
+            &input,
+            self.routing.topk_ids,
+            self.routing.batch,
+            self.routing.topk,
+            self.routing.num_experts,
+            self.routing.dev,
+        )
+        .map(Some)
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn gate_up(&self, input: &Tensor) -> Result<Option<Tensor>> {
@@ -1469,10 +1531,25 @@ impl<'a> IndexedMoeLoraDecode<'a> {
 
     #[cfg(feature = "dkr-static-closure-probe")]
     pub fn down(&self, input: &Tensor) -> Result<Option<Tensor>> {
-        if moe_output_type(input.dtype()).is_none(){return Ok(None);}
-        let input=self.validate_input(input,self.routing.batch*self.routing.topk,self.intermediate)?;
-        super::fast_mmvq::typed_lora_projection(self.weights.down,None,&input,
-            self.routing.topk_ids,self.routing.batch,self.routing.topk,self.routing.num_experts,self.routing.dev).map(Some)
+        if moe_output_type(input.dtype()).is_none() {
+            return Ok(None);
+        }
+        let input = self.validate_input(
+            input,
+            self.routing.batch * self.routing.topk,
+            self.intermediate,
+        )?;
+        super::fast_mmvq::typed_lora_projection(
+            self.weights.down,
+            None,
+            &input,
+            self.routing.topk_ids,
+            self.routing.batch,
+            self.routing.topk,
+            self.routing.num_experts,
+            self.routing.dev,
+        )
+        .map(Some)
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     pub fn down(&self, input: &Tensor) -> Result<Option<Tensor>> {
@@ -1508,10 +1585,23 @@ pub fn grouped_moe_gemm_prequantized(
     dev: &CudaDevice,
 ) -> Result<Tensor> {
     // Retain the historical pointer/guard-token API; caller owns routing lifetime.
-    super::fast_mmq::moe_dynamic::grouped_row(qtensor,input_quant,k,k_padded,expert_bounds,sorted_token_ids,
-        topk_weights.map(|(p,_)|p as u64),total_assignments,topk,num_experts,input_dim1,dev)
+    super::fast_mmq::moe_dynamic::grouped_row(
+        qtensor,
+        input_quant,
+        k,
+        k_padded,
+        expert_bounds,
+        sorted_token_ids,
+        topk_weights.map(|(p, _)| p as u64),
+        total_assignments,
+        topk,
+        num_experts,
+        input_dim1,
+        dev,
+    )
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+#[allow(clippy::too_many_arguments)]
 pub fn grouped_moe_gemm_prequantized(
     qtensor: &QTensor,
     input_quant: &CudaSlice<u8>,
@@ -1620,17 +1710,38 @@ pub unsafe fn indexed_moe_fused_decode(
     act_type: i32,
     dev: &CudaDevice,
 ) -> Result<Tensor> {
-    if batch.checked_mul(topk).is_none_or(|n|n>topk_ids.len())||topk_ids.ordinal()!=dev.cuda_stream().context().ordinal()
-        ||!xs_flat.device().same_device(&Device::Cuda(dev.clone())){
+    if batch.checked_mul(topk).is_none_or(|n| n > topk_ids.len())
+        || topk_ids.ordinal() != dev.cuda_stream().context().ordinal()
+        || !xs_flat.device().same_device(&Device::Cuda(dev.clone()))
+    {
         candle_core::bail!("DKR raw fused decode routing span");
     }
-    let act=match act_type{ACT_GELU_PYTORCH_TANH=>crate::GluActivationType::Gelu,ACT_SILU=>crate::GluActivationType::Silu,
-        _=>candle_core::bail!("DKR raw fused decode activation")};
-    let stream=dev.cuda_stream();
-    let (ip,_ig)=slice_ptr_on_stream(topk_ids,0,&stream);
-    unsafe{super::fast_mmvq::typed_fused_moe_decode_raw(gate_qt,up_qt,down_qt,xs_flat,ip,topk_weights_ptr as u64,batch,topk,act,DType::F32)}
+    let act = match act_type {
+        ACT_GELU_PYTORCH_TANH => crate::GluActivationType::Gelu,
+        ACT_SILU => crate::GluActivationType::Silu,
+        _ => candle_core::bail!("DKR raw fused decode activation"),
+    };
+    let stream = dev.cuda_stream();
+    let (ip, _ig) = slice_ptr_on_stream(topk_ids, 0, &stream);
+    unsafe {
+        super::fast_mmvq::typed_fused_moe_decode_raw(
+            gate_qt,
+            up_qt,
+            down_qt,
+            xs_flat,
+            ip,
+            topk_weights_ptr as u64,
+            batch,
+            topk,
+            act,
+            DType::F32,
+        )
+    }
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+#[allow(clippy::too_many_arguments)]
+/// # Safety
+/// `topk_weights_ptr` must point to `batch * topk` contiguous floats on `dev` and remain live until the launches complete.
 pub unsafe fn indexed_moe_fused_decode(
     gate_qt: &QTensor,
     up_qt: &QTensor,

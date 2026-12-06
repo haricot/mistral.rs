@@ -37,91 +37,126 @@ impl candle_core::CustomOp1 for ArgSort {
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        use candle_core::backend::BackendStorage;
-        use candle_core::cuda_backend::cudarc::driver::DevicePtr;
-        use candle_core::cuda_backend::CudaStorageSlice;
+            use candle_core::backend::BackendStorage;
+            use candle_core::cuda_backend::cudarc::driver::DevicePtr;
+            use candle_core::cuda_backend::CudaStorageSlice;
 
-        let dev = storage.device();
-        let elem_count = layout.shape().elem_count();
-        let ncols = self.last_dim as i32;
-        let nrows = elem_count as i32 / ncols;
-        let dst = unsafe { dev.alloc::<u32>(elem_count) }?;
+            let dev = storage.device();
+            let elem_count = layout.shape().elem_count();
+            let ncols = self.last_dim as i32;
+            let nrows = elem_count as i32 / ncols;
+            let dst = unsafe { dev.alloc::<u32>(elem_count) }?;
 
-        use std::ffi::c_void;
+            use std::ffi::c_void;
 
-        let (src, _src_guard) = match &storage.slice {
-            CudaStorageSlice::U8(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::U32(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::I64(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::BF16(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::F16(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::F32(inp) => inp.device_ptr(inp.stream()),
-            CudaStorageSlice::F64(inp) => inp.device_ptr(inp.stream()),
-            _ => candle_core::bail!("Unexpected dtype in asort"),
-        };
-        let src_ptr = src as *const c_void;
-        let (dst_ptr, dst_guard) = dst.device_ptr(dst.stream());
-        let dst_ptr = dst_ptr as *mut c_void;
-        let stream = dev.cuda_stream().cu_stream() as i64;
-        unsafe {
-            if self.asc {
-                match storage.dtype() {
-                    candle_core::DType::U8 => {
-                        ffi::asort_asc_u8(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+            let (src, _src_guard) = match &storage.slice {
+                CudaStorageSlice::U8(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::U32(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::I64(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::BF16(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::F16(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::F32(inp) => inp.device_ptr(inp.stream()),
+                CudaStorageSlice::F64(inp) => inp.device_ptr(inp.stream()),
+                _ => candle_core::bail!("Unexpected dtype in asort"),
+            };
+            let src_ptr = src as *const c_void;
+            let (dst_ptr, dst_guard) = dst.device_ptr(dst.stream());
+            let dst_ptr = dst_ptr as *mut c_void;
+            let stream = dev.cuda_stream().cu_stream() as i64;
+            unsafe {
+                if self.asc {
+                    match storage.dtype() {
+                        candle_core::DType::U8 => {
+                            ffi::asort_asc_u8(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::U32 => {
+                            ffi::asort_asc_u32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::I64 => {
+                            ffi::asort_asc_i64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::BF16 => ffi::asort_asc_bf16(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::F16 => {
+                            ffi::asort_asc_f16(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::F32 => {
+                            ffi::asort_asc_f32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::F64 => {
+                            ffi::asort_asc_f64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        _ => candle_core::bail!("Unexpected dtype in asort"),
                     }
-                    candle_core::DType::U32 => {
-                        ffi::asort_asc_u32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                } else {
+                    match storage.dtype() {
+                        candle_core::DType::U8 => {
+                            ffi::asort_desc_u8(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
+                        }
+                        candle_core::DType::U32 => ffi::asort_desc_u32(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::I64 => ffi::asort_desc_i64(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::BF16 => ffi::asort_desc_bf16(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::F16 => ffi::asort_desc_f16(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::F32 => ffi::asort_desc_f32(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        candle_core::DType::F64 => ffi::asort_desc_f64(
+                            src_ptr,
+                            dst_ptr,
+                            nrows,
+                            ncols,
+                            self.inplace,
+                            stream,
+                        ),
+                        _ => candle_core::bail!("Unexpected dtype in asort"),
                     }
-                    candle_core::DType::I64 => {
-                        ffi::asort_asc_i64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::BF16 => {
-                        ffi::asort_asc_bf16(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F16 => {
-                        ffi::asort_asc_f16(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F32 => {
-                        ffi::asort_asc_f32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F64 => {
-                        ffi::asort_asc_f64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    _ => candle_core::bail!("Unexpected dtype in asort"),
-                }
-            } else {
-                match storage.dtype() {
-                    candle_core::DType::U8 => {
-                        ffi::asort_desc_u8(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::U32 => {
-                        ffi::asort_desc_u32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::I64 => {
-                        ffi::asort_desc_i64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::BF16 => {
-                        ffi::asort_desc_bf16(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F16 => {
-                        ffi::asort_desc_f16(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F32 => {
-                        ffi::asort_desc_f32(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    candle_core::DType::F64 => {
-                        ffi::asort_desc_f64(src_ptr, dst_ptr, nrows, ncols, self.inplace, stream)
-                    }
-                    _ => candle_core::bail!("Unexpected dtype in asort"),
                 }
             }
-        }
-        drop(dst_guard);
-        let dst_ret = candle_core::cuda_backend::CudaStorage {
-            slice: CudaStorageSlice::U32(dst),
-            device: dev.clone(),
-        };
-        Ok((dst_ret, layout.shape().clone()))
+            drop(dst_guard);
+            let dst_ret = candle_core::cuda_backend::CudaStorage {
+                slice: CudaStorageSlice::U32(dst),
+                device: dev.clone(),
+            };
+            Ok((dst_ret, layout.shape().clone()))
         }
     }
 }

@@ -27,7 +27,11 @@ impl GgufMatMul {
             return Ok(None);
         };
         // A member with a prepared packed-affine kernel is faster on its own forward.
-        #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+        #[cfg(all(
+            feature = "cuda",
+            has_marlin_kernels,
+            not(feature = "dkr-static-closure-probe")
+        ))]
         if xs.device().is_cuda() && xs.rank() > 0 {
             let tokens = xs.elem_count() / xs.dim(candle_core::D::Minus1)?.max(1);
             if tokens >= super::GGUF_AFFINE_MIN_BATCH
@@ -72,7 +76,7 @@ fn forward_group(
     }
     #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
     if xs.device().is_cuda() {
-        return typed_group(xs,entries,kind);
+        return typed_group(xs, entries, kind);
     }
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     if xs.device().is_cuda() {
@@ -269,72 +273,132 @@ mod cuda {
 }
 
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
-pub(crate) fn typed_glu(gate:&Tensor,up:&Tensor,activation:crate::GluActivationType)->Result<Tensor>{
+pub(crate) fn typed_glu(
+    gate: &Tensor,
+    up: &Tensor,
+    activation: crate::GluActivationType,
+) -> Result<Tensor> {
     use crate::GluActivationType::*;
     // Preserve the activation rounding before multiply, as in historical MMQ GLU.
-    let dtype=gate.dtype();
-    let g=gate.to_dtype(DType::F32)?;
-    let a=match activation {
-        Silu=>candle_nn::ops::silu(&g)?,
-        Gelu=>g.gelu()?,
-        Relu=>g.relu()?,
-        GeluErf=>g.gelu_erf()?,
-        Sigmoid=>candle_nn::ops::sigmoid(&g)?,
+    let dtype = gate.dtype();
+    let g = gate.to_dtype(DType::F32)?;
+    let a = match activation {
+        Silu => candle_nn::ops::silu(&g)?,
+        Gelu => g.gelu()?,
+        Relu => g.relu()?,
+        GeluErf => g.gelu_erf()?,
+        Sigmoid => candle_nn::ops::sigmoid(&g)?,
     };
     a.to_dtype(dtype)? * up
 }
 #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
-fn typed_group(xs:&Tensor,entries:&[GroupEntry<'_>],kind:GroupKind<'_>)->Result<Option<Vec<Tensor>>>{
-    use super::{fast_mmq,fast_mmvq};
-    if matches!(kind,GroupKind::Dense) && xs.rank()>0 && xs.elem_count()==xs.dim(candle_core::D::Minus1)? {
-        if let [left,right]=entries {
-            match (weight(left),weight(right)){
-                (Some(q),None)=>if let Some(d)=right.method.unquant_forward_weight(){
-                    return fast_mmvq::try_dense_pair(q,&d,xs).map(|p|p.map(|(q,d)|vec![q,d]));
-                },
-                (None,Some(q))=>if let Some(d)=left.method.unquant_forward_weight(){
-                    return fast_mmvq::try_dense_pair(q,&d,xs).map(|p|p.map(|(q,d)|vec![d,q]));
-                },
-                _=>{}
+fn typed_group(
+    xs: &Tensor,
+    entries: &[GroupEntry<'_>],
+    kind: GroupKind<'_>,
+) -> Result<Option<Vec<Tensor>>> {
+    use super::{fast_mmq, fast_mmvq};
+    if matches!(kind, GroupKind::Dense)
+        && xs.rank() > 0
+        && xs.elem_count() == xs.dim(candle_core::D::Minus1)?
+    {
+        if let [left, right] = entries {
+            match (weight(left), weight(right)) {
+                (Some(q), None) => {
+                    if let Some(d) = right.method.unquant_forward_weight() {
+                        return fast_mmvq::try_dense_pair(q, &d, xs)
+                            .map(|p| p.map(|(q, d)| vec![q, d]));
+                    }
+                }
+                (None, Some(q)) => {
+                    if let Some(d) = left.method.unquant_forward_weight() {
+                        return fast_mmvq::try_dense_pair(q, &d, xs)
+                            .map(|p| p.map(|(q, d)| vec![d, q]));
+                    }
+                }
+                _ => {}
             }
         }
     }
-    let Some(w)=weights(entries) else{return Ok(None);};
-    let Some((&k,dims))=xs.dims().split_last() else{return Ok(None);};
-    if w.is_empty() || k==0 || !matches!(xs.dtype(),DType::F16|DType::BF16|DType::F32){return Ok(None);}
-    let tokens=dims.iter().try_fold(1usize,|a,&b|a.checked_mul(b))
-        .ok_or_else(||candle_core::Error::msg("GGUF grouped batch overflow"))?;
-    if tokens==0{return Ok(None);}
-    let decode=tokens<=fast_mmvq::MMVQ_MAX_BATCH;
-    let admitted=|weights:&[&QTensor]| weights.iter().all(|w|
-        w.shape().dims2().is_ok_and(|(_,cols)|cols==k)
-        && w.device().same_device(xs.device())
-        && if decode {fast_mmvq::supports(w.dtype())} else {k%256==0 && fast_mmq::supports(w.dtype()) && w.dtype()==weights[0].dtype()});
-    match kind{
-        GroupKind::Dense if admitted(&w)=>{
-            if decode {
-                match w.as_slice(){
-                    [q,k,v] if q.dtype()==k.dtype()&&q.dtype()==v.dtype()=>{
-                        let (q,k,v)=fast_mmvq::fused_qkv(q,k,v,xs)?;Ok(Some(vec![q,k,v]))
-                    }
-                    [left,right] if left.dtype()==right.dtype() &&
-                        fast_mmvq::prefers_fused_pair(xs.device().as_cuda_device()?,tokens,[left.shape().dims2()?.0,right.shape().dims2()?.0])=>{
-                        let (l,r)=fast_mmvq::fused_pair(left,right,xs)?;Ok(Some(vec![l,r]))
-                    }
-                    _=>fast_mmvq::shared_lhs(&w,xs).map(Some)
+    let Some(w) = weights(entries) else {
+        return Ok(None);
+    };
+    let Some((&k, dims)) = xs.dims().split_last() else {
+        return Ok(None);
+    };
+    if w.is_empty() || k == 0 || !matches!(xs.dtype(), DType::F16 | DType::BF16 | DType::F32) {
+        return Ok(None);
+    }
+    let tokens = dims
+        .iter()
+        .try_fold(1usize, |a, &b| a.checked_mul(b))
+        .ok_or_else(|| candle_core::Error::msg("GGUF grouped batch overflow"))?;
+    if tokens == 0 {
+        return Ok(None);
+    }
+    let decode = tokens <= fast_mmvq::MMVQ_MAX_BATCH;
+    let admitted = |weights: &[&QTensor]| {
+        weights.iter().all(|w| {
+            w.shape().dims2().is_ok_and(|(_, cols)| cols == k)
+                && w.device().same_device(xs.device())
+                && if decode {
+                    fast_mmvq::supports(w.dtype())
+                } else {
+                    k % 256 == 0 && fast_mmq::supports(w.dtype()) && w.dtype() == weights[0].dtype()
                 }
-            } else {fast_mmq::shared_lhs(&w,xs).map(Some)}
+        })
+    };
+    match kind {
+        GroupKind::Dense if admitted(&w) => {
+            if decode {
+                match w.as_slice() {
+                    [q, k, v] if q.dtype() == k.dtype() && q.dtype() == v.dtype() => {
+                        let (q, k, v) = fast_mmvq::fused_qkv(q, k, v, xs)?;
+                        Ok(Some(vec![q, k, v]))
+                    }
+                    [left, right]
+                        if left.dtype() == right.dtype()
+                            && fast_mmvq::prefers_fused_pair(
+                                xs.device().as_cuda_device()?,
+                                tokens,
+                                [left.shape().dims2()?.0, right.shape().dims2()?.0],
+                            ) =>
+                    {
+                        let (l, r) = fast_mmvq::fused_pair(left, right, xs)?;
+                        Ok(Some(vec![l, r]))
+                    }
+                    _ => fast_mmvq::shared_lhs(&w, xs).map(Some),
+                }
+            } else {
+                fast_mmq::shared_lhs(&w, xs).map(Some)
+            }
         }
-        GroupKind::Glu{activation} if w.len()==2 && admitted(&w) && w[0].shape()==w[1].shape()=>{
-            if decode{return Ok(Some(vec![fast_mmvq::fused_glu(w[0],w[1],xs,activation)?]));}
-            let out=fast_mmq::shared_lhs(&w,xs)?;
-            Ok(Some(vec![typed_glu(&out[0],&out[1],activation)?]))
+        GroupKind::Glu { activation }
+            if w.len() == 2 && admitted(&w) && w[0].shape() == w[1].shape() =>
+        {
+            if decode {
+                return Ok(Some(vec![fast_mmvq::fused_glu(
+                    w[0], w[1], xs, activation,
+                )?]));
+            }
+            let out = fast_mmq::shared_lhs(&w, xs)?;
+            Ok(Some(vec![typed_glu(&out[0], &out[1], activation)?]))
         }
-        GroupKind::Ffn{activation} if !decode && w.len()==3 && admitted(&w[..2])
-            && w[0].shape()==w[1].shape() && fast_mmq::supports(w[2].dtype())
-            && w[2].shape().dims2().is_ok_and(|(_,cols)|cols==w[0].shape().dims()[0] && cols%256==0)=>{
-            Ok(Some(vec![fast_mmq::fused_ffn(w[0],w[1],w[2],xs,activation)?]))
+        GroupKind::Ffn { activation }
+            if !decode
+                && w.len() == 3
+                && admitted(&w[..2])
+                && w[0].shape() == w[1].shape()
+                && fast_mmq::supports(w[2].dtype())
+                && w[2]
+                    .shape()
+                    .dims2()
+                    .is_ok_and(|(_, cols)| cols == w[0].shape().dims()[0] && cols % 256 == 0) =>
+        {
+            Ok(Some(vec![fast_mmq::fused_ffn(
+                w[0], w[1], w[2], xs, activation,
+            )?]))
         }
-        _=>Ok(None),
+        _ => Ok(None),
     }
 }

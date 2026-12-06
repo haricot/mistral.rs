@@ -332,19 +332,26 @@ impl TokenLayout {
     ) -> Result<Self> {
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            if n_tokens > i32::MAX as usize || seqs.len() > i32::MAX as usize || seqs.len()!=kv_lens.len(){
+            if n_tokens > i32::MAX as usize
+                || seqs.len() > i32::MAX as usize
+                || seqs.len() != kv_lens.len()
+            {
                 candle_core::bail!("Qwen4 token layout exceeds typed bounds")
             }
-            let mut spans=Vec::with_capacity(seqs.len());
-            for (&(start,len),&kv) in seqs.iter().zip(kv_lens){
-                let end=start.checked_add(len).ok_or_else(||candle_core::Error::msg("Qwen4 token span overflow"))?;
-                if end>n_tokens||kv<len||kv>i32::MAX as usize{
+            let mut spans = Vec::with_capacity(seqs.len());
+            for (&(start, len), &kv) in seqs.iter().zip(kv_lens) {
+                let end = start
+                    .checked_add(len)
+                    .ok_or_else(|| candle_core::Error::msg("Qwen4 token span overflow"))?;
+                if end > n_tokens || kv < len || kv > i32::MAX as usize {
                     candle_core::bail!("Qwen4 invalid token span")
                 }
-                if len!=0{spans.push((start,end));}
+                if len != 0 {
+                    spans.push((start, end));
+                }
             }
             spans.sort_unstable();
-            if spans.windows(2).any(|w|w[0].1>w[1].0){
+            if spans.windows(2).any(|w| w[0].1 > w[1].0) {
                 candle_core::bail!("Qwen4 overlapping token spans")
             }
         }
@@ -412,8 +419,14 @@ impl PagedView<'_> {
 pub(crate) use super::qwen4_ple_state_dynamic::PleHashDeviceParams;
 
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn ple_hash(tokens:&Tensor,layout:&TokenLayout,hist_pool:&Tensor,slots:&Tensor,params:&PleHashDeviceParams)->Result<Tensor>{
-    super::qwen4_ple_state_dynamic::hash(tokens,layout,hist_pool,slots,params)
+pub(crate) fn ple_hash(
+    tokens: &Tensor,
+    layout: &TokenLayout,
+    hist_pool: &Tensor,
+    slots: &Tensor,
+    params: &PleHashDeviceParams,
+) -> Result<Tensor> {
+    super::qwen4_ple_state_dynamic::hash(tokens, layout, hist_pool, slots, params)
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -525,7 +538,7 @@ pub(crate) struct PleConvArgs<'a> {
 
 /// `residual + gated + silu(conv(normed))`, advancing the pooled conv state in place.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn ple_conv(args:PleConvArgs<'_>)->Result<Tensor>{
+pub(crate) fn ple_conv(args: PleConvArgs<'_>) -> Result<Tensor> {
     super::qwen4_ple_state_dynamic::conv(args)
 }
 
@@ -560,8 +573,14 @@ pub(crate) fn ple_conv(args: PleConvArgs<'_>) -> Result<Tensor> {
 
 /// Store `[raw key | cos | sin]` of every token at its slot of the aux cache.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn qsa_aux_write(raw_key:&Tensor,cos:&Tensor,sin:&Tensor,slot_mapping:&Tensor,aux:&Tensor)->Result<()>{
-    super::qwen4_qsa_cache_dynamic::aux_write(raw_key,cos,sin,slot_mapping,aux)
+pub(crate) fn qsa_aux_write(
+    raw_key: &Tensor,
+    cos: &Tensor,
+    sin: &Tensor,
+    slot_mapping: &Tensor,
+    aux: &Tensor,
+) -> Result<()> {
+    super::qwen4_qsa_cache_dynamic::aux_write(raw_key, cos, sin, slot_mapping, aux)
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -622,7 +641,7 @@ pub(crate) struct QsaFinalizeArgs<'a> {
 
 /// Pool, normalize and rotate the key of every compressed block this step completes.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn qsa_finalize(args:QsaFinalizeArgs<'_>)->Result<()>{
+pub(crate) fn qsa_finalize(args: QsaFinalizeArgs<'_>) -> Result<()> {
     super::qwen4_qsa_cache_dynamic::finalize(args)
 }
 
@@ -657,8 +676,15 @@ pub(crate) fn qsa_finalize(args: QsaFinalizeArgs<'_>) -> Result<()> {
 
 /// Per-query top-k blocks as `(selected [tokens, topk], n_selected [tokens])`, both i32.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn qsa_select(q:&Tensor,block_keys:&Tensor,layout:&TokenLayout,paged:&PagedView<'_>,shape:&QsaShape,max_blocks:usize)->Result<(Tensor,Tensor)>{
-    super::qwen4_qsa_read_dynamic::select(q,block_keys,layout,paged,shape,max_blocks)
+pub(crate) fn qsa_select(
+    q: &Tensor,
+    block_keys: &Tensor,
+    layout: &TokenLayout,
+    paged: &PagedView<'_>,
+    shape: &QsaShape,
+    max_blocks: usize,
+) -> Result<(Tensor, Tensor)> {
+    super::qwen4_qsa_read_dynamic::select(q, block_keys, layout, paged, shape, max_blocks)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn qsa_select(
@@ -861,7 +887,7 @@ pub(crate) struct QsaAttentionArgs<'a> {
 
 /// Attention of `q: [tokens, q_heads, 256]` over each query's selected blocks plus its tail.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) fn qsa_attention(args:QsaAttentionArgs<'_>)->Result<Tensor>{
+pub(crate) fn qsa_attention(args: QsaAttentionArgs<'_>) -> Result<Tensor> {
     super::qwen4_qsa_read_dynamic::attend(args)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]

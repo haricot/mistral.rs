@@ -702,8 +702,13 @@ pub(crate) fn shared_lhs(weights: &[&QTensor], xs: &Tensor) -> Result<Vec<Tensor
 }
 
 #[cfg(feature = "dkr-static-closure-probe")]
-fn down_from_glu(down:&QTensor,gate:&Tensor,up:&Tensor,activation:GluActivationType)->Result<Tensor>{
-    dynamic::down_from_glu(down,gate,up,activation)
+fn down_from_glu(
+    down: &QTensor,
+    gate: &Tensor,
+    up: &Tensor,
+    activation: GluActivationType,
+) -> Result<Tensor> {
+    dynamic::down_from_glu(down, gate, up, activation)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 fn down_from_glu(
@@ -854,7 +859,9 @@ pub(crate) fn fused_glu(
     let up = outputs.pop().expect("two weights produce two outputs");
     let gate = outputs.pop().expect("two weights produce two outputs");
     #[cfg(feature = "dkr-static-closure-probe")]
-    { return super::group::typed_glu(&gate,&up,activation); }
+    {
+        return super::group::typed_glu(&gate, &up, activation);
+    }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     crate::fused_glu(&gate, &up, activation)
 }
@@ -899,11 +906,21 @@ pub fn grouped(
     dev: &CudaDevice,
 ) -> Result<Tensor> {
     let _ = ncols_max; // GPU worklist determines the actual maximum.
-    let mut outputs = moe_dynamic::grouped(&[weight],xs,ids_src,ids_dst,expert_bounds,total_assignments,num_experts,dev)?;
+    let mut outputs = moe_dynamic::grouped(
+        &[weight],
+        xs,
+        ids_src,
+        ids_dst,
+        expert_bounds,
+        total_assignments,
+        num_experts,
+        dev,
+    )?;
     Ok(outputs.pop().expect("one projection"))
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+#[allow(clippy::too_many_arguments)]
 pub fn grouped(
     weight: &QTensor,
     xs: &Tensor,
@@ -1095,9 +1112,19 @@ struct GroupedGluRun<'a> {
 }
 
 #[cfg(feature = "dkr-static-closure-probe")]
-fn grouped_from_glu(run:GroupedGluRun<'_>)->Result<Tensor>{
-    moe_dynamic::grouped_glu(run.weight,run.gate,run.up,run.ids_src,run.ids_dst,run.expert_bounds,
-        run.total_assignments,run.num_experts,run.dev,run.activation)
+fn grouped_from_glu(run: GroupedGluRun<'_>) -> Result<Tensor> {
+    moe_dynamic::grouped_glu(
+        run.weight,
+        run.gate,
+        run.up,
+        run.ids_src,
+        run.ids_dst,
+        run.expert_bounds,
+        run.total_assignments,
+        run.num_experts,
+        run.dev,
+        run.activation,
+    )
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 fn grouped_from_glu(run: GroupedGluRun<'_>) -> Result<Tensor> {
@@ -1371,14 +1398,24 @@ pub fn grouped_pair_packed(
     num_experts: usize,
     dev: &CudaDevice,
 ) -> Result<Tensor> {
-    if gate.shape()!=up.shape() || xs.dim(0)?.checked_mul(topk)!=Some(total_assignments) {
+    if gate.shape() != up.shape() || xs.dim(0)?.checked_mul(topk) != Some(total_assignments) {
         candle_core::bail!("DKR compact gate/up shape mismatch");
     }
-    let outputs=moe_dynamic::grouped(&[gate,up],xs,ids_src,ids_dst,expert_bounds,total_assignments,num_experts,dev)?;
-    Tensor::cat(&outputs,1)
+    let outputs = moe_dynamic::grouped(
+        &[gate, up],
+        xs,
+        ids_src,
+        ids_dst,
+        expert_bounds,
+        total_assignments,
+        num_experts,
+        dev,
+    )?;
+    Tensor::cat(&outputs, 1)
 }
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+#[allow(clippy::too_many_arguments)]
 pub fn grouped_pair_packed(
     gate: &QTensor,
     up: &QTensor,

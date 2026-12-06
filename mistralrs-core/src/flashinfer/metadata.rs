@@ -230,9 +230,15 @@ pub(crate) fn make_paged_kv_decode_tensors<T: BlockTableRows + ?Sized>(
     // Graph padding can choose the partitioned kernel even with a single
     // tile per request. A no-split schedule must cover the entire context.
     let chunk_size = match split_pages {
-        Some(pages) => pages.checked_mul(block_size)
+        Some(pages) => pages
+            .checked_mul(block_size)
             .ok_or_else(|| anyhow::anyhow!("paged kv chunk size overflow"))?,
-        None => context_lens.iter().copied().max().unwrap_or(0).max(block_size),
+        None => context_lens
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(block_size),
     };
     let kv_chunk_size = Tensor::from_vec(vec![i32::try_from(chunk_size)?], (1,), &Device::Cpu)?;
     let block_valid_mask = Tensor::from_vec(block_valid_mask, (padded_tiles_len,), &Device::Cpu)?;
@@ -952,14 +958,14 @@ mod tests {
 
     #[test]
     fn dkr_flashinfer_no_split_graph_padding_covers_context() -> Result<()> {
-        let tables=vec![vec![0,1,2],vec![3,4]];
-        let (r,t,o,c,m)=make_paged_kv_decode_tensors(&tables,&[17,9],8,None,4)?;
-        assert_eq!(r.to_vec1::<i32>()?,vec![0,1,0,0]);
-        assert_eq!(t.to_vec1::<i32>()?,vec![0,0,0,0]);
-        assert_eq!(o.to_vec1::<i32>()?,vec![0,1,2]);
-        assert_eq!(c.to_vec1::<i32>()?,vec![17]);
-        assert_eq!(m.to_vec1::<u8>()?,vec![1,1,0,0]);
-        assert!(make_paged_kv_decode_tensors(&tables,&[17,9],8,Some(0),4).is_err());
+        let tables = vec![vec![0, 1, 2], vec![3, 4]];
+        let (r, t, o, c, m) = make_paged_kv_decode_tensors(&tables, &[17, 9], 8, None, 4)?;
+        assert_eq!(r.to_vec1::<i32>()?, vec![0, 1, 0, 0]);
+        assert_eq!(t.to_vec1::<i32>()?, vec![0, 0, 0, 0]);
+        assert_eq!(o.to_vec1::<i32>()?, vec![0, 1, 2]);
+        assert_eq!(c.to_vec1::<i32>()?, vec![17]);
+        assert_eq!(m.to_vec1::<u8>()?, vec![1, 1, 0, 0]);
+        assert!(make_paged_kv_decode_tensors(&tables, &[17, 9], 8, Some(0), 4).is_err());
         Ok(())
     }
 

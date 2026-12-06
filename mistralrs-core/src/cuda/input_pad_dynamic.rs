@@ -29,20 +29,35 @@ fn tensor(rows: usize, width: usize) -> Argument {
 }
 
 fn prepare(key: PadKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
-    let (i, o, w) = (key.input_rows as usize, key.output_rows as usize, key.width as usize);
-    let elements = o.checked_mul(w)
+    let (i, o, w) = (
+        key.input_rows as usize,
+        key.output_rows as usize,
+        key.width as usize,
+    );
+    let elements = o
+        .checked_mul(w)
         .ok_or_else(|| candle_core::Error::msg("decode input pad grid overflow"))?;
     let mut request = LaunchRequest {
         operation: "layout.pad_decode_u32.v1".into(),
         cc: 0,
         args: vec![
-            tensor(i, w), tensor(o, w),
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
+            tensor(i, w),
+            tensor(o, w),
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
         ],
-        grid: [u32::try_from(elements.div_ceil(BLOCK))
-            .map_err(candle_core::Error::wrap)?, 1, 1],
+        grid: [
+            u32::try_from(elements.div_ceil(BLOCK)).map_err(candle_core::Error::wrap)?,
+            1,
+            1,
+        ],
         max_dynamic_shared_mem_bytes: 0,
     };
     let kernel = kernel_cache()?
@@ -57,7 +72,10 @@ fn prepare(key: PadKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
 }
 
 pub(crate) fn with_pad_plan<T>(
-    device: &Device, input_rows: usize, output_rows: usize, width: usize,
+    device: &Device,
+    input_rows: usize,
+    output_rows: usize,
+    width: usize,
     launch: impl FnOnce(&PrevalidatedLaunchPlan) -> Result<T>,
 ) -> Result<T> {
     if input_rows == 0 || width == 0 || output_rows < input_rows {
@@ -69,6 +87,7 @@ pub(crate) fn with_pad_plan<T>(
         width: u32::try_from(width).map_err(candle_core::Error::wrap)?,
     };
     THREAD_LAUNCH_PLANS.with(|hot| {
-        hot.borrow_mut().with_plan(key, device, || prepare(key, device), launch)
+        hot.borrow_mut()
+            .with_plan(key, device, || prepare(key, device), launch)
     })
 }

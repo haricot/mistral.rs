@@ -35,13 +35,20 @@ impl candle::InplaceOp2 for KvScaleUpdate {
     ) -> Result<()> {
         #[cfg(feature = "dkr-kv-scales")]
         if super::kv_scales_dynamic::update_if_supported(
-            k, k_layout, v, _v_layout, &self.k_scales, &self.v_scales,
+            k,
+            k_layout,
+            v,
+            _v_layout,
+            &self.k_scales,
+            &self.v_scales,
         )? {
             return Ok(());
         }
         #[cfg(feature = "dkr-paged-catalog-only")]
         {
-            candle_core::bail!("DKR_PAGED_CATALOG_ONLY: kv_scale_update signature not admitted by typed catalogue");
+            candle_core::bail!(
+                "DKR_PAGED_CATALOG_ONLY: kv_scale_update signature not admitted by typed catalogue"
+            );
         }
         #[cfg(not(feature = "dkr-paged-catalog-only"))]
         {
@@ -121,7 +128,6 @@ impl candle::InplaceOp2 for KvScaleUpdate {
             }
             Ok(())
         }
-
     }
 }
 

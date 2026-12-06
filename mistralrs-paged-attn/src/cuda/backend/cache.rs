@@ -1,6 +1,6 @@
-use std::{collections::HashMap, iter::zip, mem::size_of, sync::Arc};
 #[cfg(feature = "dkr-kv-cache-ops")]
 use std::collections::HashSet;
+use std::{collections::HashMap, iter::zip, mem::size_of, sync::Arc};
 
 use crate::cuda::backend::{slice_ptr, slice_ptr_on_stream};
 #[cfg(not(feature = "dkr-paged-catalog-only"))]
@@ -31,10 +31,9 @@ fn dkr_copy_pairs_independent(mapping: &HashMap<usize, Vec<usize>>) -> bool {
     let sources: HashSet<usize> = mapping.keys().copied().collect();
     let mut destinations = HashSet::new();
     mapping.iter().all(|(src, targets)| {
-        targets.iter().all(|dst| {
-            destinations.insert(*dst)
-                && (*src == *dst || !sources.contains(dst))
-        })
+        targets
+            .iter()
+            .all(|dst| destinations.insert(*dst) && (*src == *dst || !sources.contains(dst)))
     })
 }
 
@@ -224,8 +223,13 @@ pub fn copy_blocks(
     #[cfg(feature = "dkr-kv-cache-ops")]
     if dkr_copy_pairs_independent(block_mapping)
         && super::kv_cache_ops_dynamic::try_copy_blocks(
-            cache_dev, &stream, metadata_ptr, value_cache_ptr as u64,
-            block_mapping_ptr as u64, num_layers as usize, num_pairs as usize,
+            cache_dev,
+            &stream,
+            metadata_ptr,
+            value_cache_ptr as u64,
+            block_mapping_ptr as u64,
+            num_layers as usize,
+            num_pairs as usize,
             usize::try_from(numel_per_block_key)?
                 .checked_mul(dtype.size_in_bytes())
                 .ok_or_else(|| candle_core::Error::msg("key block byte size overflow"))?,
@@ -299,7 +303,6 @@ pub fn copy_blocks(
 
         Ok(())
     }
-
 }
 
 // `dst` REALLY should be &mut. That's the only reason this is unsafe.
@@ -421,19 +424,24 @@ mod tests {
     #[test]
     fn dkr_kv_copy_independence_contract() {
         assert!(dkr_copy_pairs_independent(&HashMap::from([
-            (0, vec![2]), (1, vec![3]),
+            (0, vec![2]),
+            (1, vec![3]),
         ])));
         assert!(dkr_copy_pairs_independent(&HashMap::from([
-            (0, vec![0]), (1, vec![3]),
+            (0, vec![0]),
+            (1, vec![3]),
         ])));
         assert!(!dkr_copy_pairs_independent(&HashMap::from([
-            (0, vec![1]), (1, vec![3]),
+            (0, vec![1]),
+            (1, vec![3]),
         ])));
         assert!(!dkr_copy_pairs_independent(&HashMap::from([
-            (0, vec![2]), (1, vec![2]),
+            (0, vec![2]),
+            (1, vec![2]),
         ])));
         assert!(!dkr_copy_pairs_independent(&HashMap::from([
-            (0, vec![1]), (1, vec![0]),
+            (0, vec![1]),
+            (1, vec![0]),
         ])));
     }
 

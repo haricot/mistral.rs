@@ -1,7 +1,7 @@
-#[cfg(all(feature = "cuda",not(feature = "dkr-static-closure-probe")))]
-mod ffi;
-#[cfg(all(feature = "cuda",feature = "dkr-static-closure-probe"))]
+#[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
 mod dynamic;
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+mod ffi;
 
 use candle_core::{
     backend::BackendStorage, CpuStorage, CustomOp3, Layout, Result, Shape, Storage, Tensor,
@@ -969,7 +969,14 @@ mod cuda {
         }
 
         #[cfg(feature = "dkr-static-closure-probe")]
-        let typed_key=super::dynamic::Key::new(query.dtype(),query_l,cos_l,sin_l,positions.map(|(_,l)|l),is_neox)?;
+        let typed_key = super::dynamic::Key::new(
+            query.dtype(),
+            query_l,
+            cos_l,
+            sin_l,
+            positions.map(|(_, l)| l),
+            is_neox,
+        )?;
         let query_dtype = query.dtype();
         let stream = dev.cuda_stream();
         let query = query.as_cuda_slice_mut::<T>()?;
@@ -1009,54 +1016,61 @@ mod cuda {
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             // Keep the optional position guard alive through the launch.
-            return super::dynamic::launch(typed_key,&dev,query,cos_cache,sin_cache,positions.as_ref().map(|(p,_,_)|*p));
+            return super::dynamic::launch(
+                typed_key,
+                &dev,
+                query,
+                cos_cache,
+                sin_cache,
+                positions.as_ref().map(|(p, _, _)| *p),
+            );
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        let neox = if is_neox { 1 } else { 0 };
-        let stream = stream.cu_stream() as c_long;
-        let internal_type = rotary_dtype(query_dtype)?;
-        match positions {
-            None => unsafe {
-                super::ffi::rotary_embedding(
-                    query as *const core::ffi::c_void,
-                    std::ptr::null(),
-                    cos_cache as *const core::ffi::c_void,
-                    sin_cache as *const core::ffi::c_void,
-                    neox,
-                    head_size as c_int,
-                    num_tokens as c_long,
-                    rot_dim as c_int,
-                    num_heads as c_int,
-                    0,
-                    query_l.stride()[0] as c_long,
-                    0,
-                    internal_type,
-                    stream,
-                )
-            },
-            Some((positions, seq_len, _positions_guard)) => unsafe {
-                super::ffi::rotary_embedding_positions(
-                    query as *const core::ffi::c_void,
-                    std::ptr::null(),
-                    cos_cache as *const core::ffi::c_void,
-                    sin_cache as *const core::ffi::c_void,
-                    positions as *const core::ffi::c_void,
-                    neox,
-                    head_size as c_int,
-                    num_tokens as c_long,
-                    rot_dim as c_int,
-                    seq_len as c_int,
-                    num_heads as c_int,
-                    0,
-                    query_l.stride()[0] as c_long,
-                    0,
-                    internal_type,
-                    stream,
-                )
-            },
-        }
-        Ok(())
+            let neox = if is_neox { 1 } else { 0 };
+            let stream = stream.cu_stream() as c_long;
+            let internal_type = rotary_dtype(query_dtype)?;
+            match positions {
+                None => unsafe {
+                    super::ffi::rotary_embedding(
+                        query as *const core::ffi::c_void,
+                        std::ptr::null(),
+                        cos_cache as *const core::ffi::c_void,
+                        sin_cache as *const core::ffi::c_void,
+                        neox,
+                        head_size as c_int,
+                        num_tokens as c_long,
+                        rot_dim as c_int,
+                        num_heads as c_int,
+                        0,
+                        query_l.stride()[0] as c_long,
+                        0,
+                        internal_type,
+                        stream,
+                    )
+                },
+                Some((positions, seq_len, _positions_guard)) => unsafe {
+                    super::ffi::rotary_embedding_positions(
+                        query as *const core::ffi::c_void,
+                        std::ptr::null(),
+                        cos_cache as *const core::ffi::c_void,
+                        sin_cache as *const core::ffi::c_void,
+                        positions as *const core::ffi::c_void,
+                        neox,
+                        head_size as c_int,
+                        num_tokens as c_long,
+                        rot_dim as c_int,
+                        seq_len as c_int,
+                        num_heads as c_int,
+                        0,
+                        query_l.stride()[0] as c_long,
+                        0,
+                        internal_type,
+                        stream,
+                    )
+                },
+            }
+            Ok(())
         }
     }
 

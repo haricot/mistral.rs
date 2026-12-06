@@ -188,23 +188,31 @@ mod tests {
         for dtype in [DType::F16, DType::BF16, DType::F32] {
             for columns in [3, 64, 65, 128, 129, 256, 257, 512, 513] {
                 let logits = Tensor::ones((2, 2, 2, columns), dtype, &device)?;
-                let sinks = Tensor::from_vec(vec![0.0f32, 1.0], (2,), &device)?
-                    .to_dtype(dtype)?;
+                let sinks = Tensor::from_vec(vec![0.0f32, 1.0], (2,), &device)?.to_dtype(dtype)?;
                 let result = crate::softmax_with_sinks(&logits, &sinks, None)?;
                 let cached = THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len());
                 let repeated = crate::softmax_with_sinks(&logits, &sinks, None)?;
                 assert_eq!(cached, THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len()));
-                let flattened = result.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let flattened = result
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 for (index, &value) in flattened.iter().enumerate() {
                     let head = (index / (columns * 2)) % 2;
                     let sink_exp = if head == 0 { 1.0 } else { std::f32::consts::E };
-                    let expected = std::f32::consts::E
-                        / (columns as f32 * std::f32::consts::E + sink_exp);
+                    let expected =
+                        std::f32::consts::E / (columns as f32 * std::f32::consts::E + sink_exp);
                     assert!((value - expected).abs() < 0.005, "{value} != {expected}");
                 }
                 assert_eq!(
-                    result.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,
-                    repeated.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?
+                    result
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?,
+                    repeated
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?
                 );
             }
         }

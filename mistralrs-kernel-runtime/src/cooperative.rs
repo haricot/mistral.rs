@@ -17,11 +17,15 @@ pub fn resident_group_grid(
     active_blocks_per_sm: u32,
     sms: u32,
 ) -> anyhow::Result<Option<u32>> {
-    anyhow::ensure!(rows > 0 && ctas_per_group > 0 && sms > 0,
-        "invalid cooperative grid inputs");
+    anyhow::ensure!(
+        rows > 0 && ctas_per_group > 0 && sms > 0,
+        "invalid cooperative grid inputs"
+    );
     let resident = u64::from(active_blocks_per_sm) * u64::from(sms);
     let groups = u64::from(rows).min(resident / u64::from(ctas_per_group));
-    if groups == 0 { return Ok(None); }
+    if groups == 0 {
+        return Ok(None);
+    }
     Ok(Some(u32::try_from(groups * u64::from(ctas_per_group))?))
 }
 
@@ -41,7 +45,11 @@ mod tests {
     }
     #[test]
     fn dkr_cooperative_namespace_is_not_ordinary() {
-        assert!(requires_cooperative_launch("cuda.cooperative.ranked_radix.vec4.v1"));
-        assert!(!requires_cooperative_launch("sampling.ranked_radix.sort_pack.v1"));
+        assert!(requires_cooperative_launch(
+            "cuda.cooperative.ranked_radix.vec4.v1"
+        ));
+        assert!(!requires_cooperative_launch(
+            "sampling.ranked_radix.sort_pack.v1"
+        ));
     }
 }

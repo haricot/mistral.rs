@@ -79,14 +79,22 @@ pub struct QualificationReceipt {
 }
 
 fn valid_digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 impl QualificationReceipt {
     pub fn parse(raw: &[u8], expected: &str) -> Result<Self> {
-        ensure!(raw.len() as u64 <= MAX_BYTES && valid_digest(expected), "qualification receipt budget or digest");
-        ensure!(digest(raw) == expected, "qualification receipt hash mismatch");
-        Ok(serde_json::from_slice(raw).context("invalid qualification receipt JSON")?)
+        ensure!(
+            raw.len() as u64 <= MAX_BYTES && valid_digest(expected),
+            "qualification receipt budget or digest"
+        );
+        ensure!(
+            digest(raw) == expected,
+            "qualification receipt hash mismatch"
+        );
+        serde_json::from_slice(raw).context("invalid qualification receipt JSON")
     }
 
     pub fn profile_count(&self) -> usize {
@@ -137,19 +145,43 @@ impl QualificationReceipt {
                 "invalid or duplicate qualification evidence digest"
             );
         }
-        let policies: BTreeMap<_, _> = math.images.iter().map(|p| {
-            ((p.ptx_sha256.as_str(), p.cubin_sha256.as_str()), p.math_policy)
-        }).collect();
-        let modules: BTreeMap<_, _> = catalog.verified_modules().map(|m| {
-            let r = &m.manifest;
-            ((r.operation.as_str(), r.implementation_id.as_str(), r.target_cc), r)
-        }).collect();
+        let policies: BTreeMap<_, _> = math
+            .images
+            .iter()
+            .map(|p| {
+                (
+                    (p.ptx_sha256.as_str(), p.cubin_sha256.as_str()),
+                    p.math_policy,
+                )
+            })
+            .collect();
+        let modules: BTreeMap<_, _> = catalog
+            .verified_modules()
+            .map(|m| {
+                let r = &m.manifest;
+                (
+                    (
+                        r.operation.as_str(),
+                        r.implementation_id.as_str(),
+                        r.target_cc,
+                    ),
+                    r,
+                )
+            })
+            .collect();
         let mut seen = BTreeSet::new();
         let mut used = BTreeSet::new();
         for row in &self.profiles {
-            let key = (row.operation.as_str(), row.implementation_id.as_str(), row.target_cc);
+            let key = (
+                row.operation.as_str(),
+                row.implementation_id.as_str(),
+                row.target_cc,
+            );
             let manifest = modules.get(&key).context("unknown qualification profile")?;
-            let cubin = manifest.cubin_sha256.as_deref().context("qualification needs CUBIN")?;
+            let cubin = manifest
+                .cubin_sha256
+                .as_deref()
+                .context("qualification needs CUBIN")?;
             ensure!(
                 seen.insert(key)
                     && row.target_cc == self.target_cc
@@ -160,14 +192,19 @@ impl QualificationReceipt {
                         == Some(&row.math_policy),
                 "duplicate profile or qualification image/policy mismatch"
             );
-            ensure!(row.evidence.len() <= evidence.len(), "qualification claim budget");
+            ensure!(
+                row.evidence.len() <= evidence.len(),
+                "qualification claim budget"
+            );
             let mut refs = BTreeSet::new();
             let mut historical = false;
             let mut operator = false;
             let mut review = false;
             for claim in &row.evidence {
                 let key = claim.evidence_sha256.as_str();
-                let status = evidence.get(key).context("unknown qualification evidence")?;
+                let status = evidence
+                    .get(key)
+                    .context("unknown qualification evidence")?;
                 ensure!(
                     refs.insert(key) && !claim.reason.is_empty() && claim.reason.len() <= 1024,
                     "duplicate or invalid qualification claim"
@@ -176,21 +213,30 @@ impl QualificationReceipt {
                 match (claim.state, *status) {
                     (State::HistoricalException, EvidenceStatus::Pinned) => historical = true,
                     (State::OperatorEvidence, EvidenceStatus::Pinned) => operator = true,
-                    (State::ReviewRequired, EvidenceStatus::NewlySealedReviewRequired) => review = true,
+                    (State::ReviewRequired, EvidenceStatus::NewlySealedReviewRequired) => {
+                        review = true
+                    }
                     _ => anyhow::bail!("qualification evidence state promotion"),
                 }
                 // A missing exact reconstruction is intentionally retained.
                 // Neither true nor false authorizes any image replacement.
                 let _ = claim.exact_source_reconstruction;
             }
-            let state = if historical { State::HistoricalException }
-                else if operator { State::OperatorEvidence }
-                else if review { State::ReviewRequired }
-                else { State::ProvenanceOnly };
+            let state = if historical {
+                State::HistoricalException
+            } else if operator {
+                State::OperatorEvidence
+            } else if review {
+                State::ReviewRequired
+            } else {
+                State::ProvenanceOnly
+            };
             ensure!(row.state == state, "qualification profile state mismatch");
         }
-        ensure!(seen.len() == modules.len() && used.len() == evidence.len(),
-            "qualification profile/evidence coverage mismatch");
+        ensure!(
+            seen.len() == modules.len() && used.len() == evidence.len(),
+            "qualification profile/evidence coverage mismatch"
+        );
         Ok(())
     }
 }
@@ -202,7 +248,9 @@ pub fn read(path: &Path, expected: &str) -> Result<(QualificationReceipt, Vec<u8
         "invalid qualification receipt file"
     );
     let mut raw = Vec::new();
-    std::fs::File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut raw)?;
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut raw)?;
     let receipt = QualificationReceipt::parse(&raw, expected)?;
     Ok((receipt, raw))
 }
@@ -217,7 +265,13 @@ mod tests {
     };
     use serde_json::{json, Value};
 
-    fn fixture() -> (KernelCatalog, ScopeReceipt, MathPolicyReceipt, String, Value) {
+    fn fixture() -> (
+        KernelCatalog,
+        ScopeReceipt,
+        MathPolicyReceipt,
+        String,
+        Value,
+    ) {
         let cc = 80;
         let ptx = "a".repeat(64);
         let cubin = "b".repeat(64);
@@ -240,18 +294,28 @@ mod tests {
                 "state":"PROVENANCE_ONLY","evidence":[]
             }));
             modules.push(VerifiedKernel {
-                manifest: m, manifest_sha256: "d".repeat(64),
-                ptx: SharedImage::Embedded("synthetic"), cubin: Some(SharedImage::Embedded(b"synthetic")),
+                manifest: m,
+                manifest_sha256: "d".repeat(64),
+                ptx: SharedImage::Embedded("synthetic"),
+                cubin: Some(SharedImage::Embedded(b"synthetic")),
             });
         }
         let catalog = KernelCatalog::from_build_verified(modules).unwrap();
         let scope = ScopeReceipt {
-            schema: SCOPE_SCHEMA.into(), device_cc: cc,
-            scope_id: verified_scope_id(&catalog, cc).unwrap(), profile_count: 2,
+            schema: SCOPE_SCHEMA.into(),
+            device_cc: cc,
+            scope_id: verified_scope_id(&catalog, cc).unwrap(),
+            profile_count: 2,
         };
         let math = MathPolicyReceipt {
-            schema: MATH_SCHEMA.into(), target_cc: cc, producer: "cudaforge".into(),
-            images: vec![ImagePolicy { ptx_sha256: ptx, cubin_sha256: cubin, math_policy }],
+            schema: MATH_SCHEMA.into(),
+            target_cc: cc,
+            producer: "cudaforge".into(),
+            images: vec![ImagePolicy {
+                ptx_sha256: ptx,
+                cubin_sha256: cubin,
+                math_policy,
+            }],
         };
         let math_sha = digest(&serde_json::to_vec(&math).unwrap());
         let hash = "c".repeat(64);
@@ -302,6 +366,9 @@ mod tests {
         let mut bad = doc.clone();
         bad["scope_id"] = json!("0".repeat(64));
         assert!(verify(&bad).is_err());
-        assert!(QualificationReceipt::parse(&serde_json::to_vec(&doc).unwrap(), &"0".repeat(64)).is_err());
+        assert!(
+            QualificationReceipt::parse(&serde_json::to_vec(&doc).unwrap(), &"0".repeat(64))
+                .is_err()
+        );
     }
 }

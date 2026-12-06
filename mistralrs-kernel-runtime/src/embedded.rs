@@ -56,16 +56,24 @@ mod tests {
     #[test]
     fn embedded_qualification_admission() {
         if std::env::var_os("DKR_EMBED_QUALIFICATION_FILE").is_some() {
-            assert!(NUMERICAL_QUALIFICATION_RECEIPT.is_some(),
-                "qualification build input was not embedded");
+            assert!(
+                NUMERICAL_QUALIFICATION_RECEIPT.is_some(),
+                "qualification build input was not embedded"
+            );
         }
-        match (NUMERICAL_QUALIFICATION_RECEIPT, NUMERICAL_QUALIFICATION_RECEIPT_SHA256) {
+        match (
+            NUMERICAL_QUALIFICATION_RECEIPT,
+            NUMERICAL_QUALIFICATION_RECEIPT_SHA256,
+        ) {
             (Some(raw), Some(hash)) => {
                 let first = catalog().expect("embedded qualification admission");
                 let second = catalog().expect("cached qualification admission");
                 assert!(Arc::ptr_eq(&first, &second));
-                let receipt = crate::numerical_qualification::QualificationReceipt::parse(raw.as_bytes(), hash)
-                    .expect("embedded qualification seal");
+                let receipt = crate::numerical_qualification::QualificationReceipt::parse(
+                    raw.as_bytes(),
+                    hash,
+                )
+                .expect("embedded qualification seal");
                 assert_eq!(receipt.profile_count(), first.len());
                 eprintln!("DKR_TYPED_NUMERICAL_QUALIFICATION_ADMISSION=PASS profiles={} receipt_sha256={hash}",
                     first.len());

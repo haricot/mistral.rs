@@ -154,8 +154,15 @@ pub fn gather_kv_cache(
     #[cfg(feature = "dkr-kv-fp8-io")]
     if let (Some(ks), Some(vs)) = (k_scale, v_scale) {
         if super::kv_fp8_gather_dynamic::try_gather(
-            key_cache, value_cache, &block_table, &cu_seq_lens,
-            &k_out, &v_out, num_tokens, ks, vs,
+            key_cache,
+            value_cache,
+            &block_table,
+            &cu_seq_lens,
+            &k_out,
+            &v_out,
+            num_tokens,
+            ks,
+            vs,
         )? {
             return Ok((k_out, v_out));
         }
@@ -167,8 +174,13 @@ pub fn gather_kv_cache(
         && v_scale.is_none()
         && out_dtype == cache_dtype
         && super::kv_gather_dynamic::try_gather(
-            key_cache, value_cache, &block_table, &cu_seq_lens,
-            &k_out, &v_out, num_tokens,
+            key_cache,
+            value_cache,
+            &block_table,
+            &cu_seq_lens,
+            &k_out,
+            &v_out,
+            num_tokens,
         )?
     {
         return Ok((k_out, v_out));
@@ -176,7 +188,9 @@ pub fn gather_kv_cache(
 
     #[cfg(feature = "dkr-paged-catalog-only")]
     {
-        candle_core::bail!("DKR_PAGED_CATALOG_ONLY: gather_kv_cache signature not admitted by typed catalogue");
+        candle_core::bail!(
+            "DKR_PAGED_CATALOG_ONLY: gather_kv_cache signature not admitted by typed catalogue"
+        );
     }
     #[cfg(not(feature = "dkr-paged-catalog-only"))]
     {
@@ -198,8 +212,12 @@ pub fn gather_kv_cache(
                 slice_ptr(kc_s.as_cuda_slice::<F8E4M3>()?, kc_l.start_offset())
             } else {
                 match cache_dtype {
-                    DType::F16 => slice_ptr(kc_s.as_cuda_slice::<half::f16>()?, kc_l.start_offset()),
-                    DType::BF16 => slice_ptr(kc_s.as_cuda_slice::<half::bf16>()?, kc_l.start_offset()),
+                    DType::F16 => {
+                        slice_ptr(kc_s.as_cuda_slice::<half::f16>()?, kc_l.start_offset())
+                    }
+                    DType::BF16 => {
+                        slice_ptr(kc_s.as_cuda_slice::<half::bf16>()?, kc_l.start_offset())
+                    }
                     DType::F32 => slice_ptr(kc_s.as_cuda_slice::<f32>()?, kc_l.start_offset()),
                     _ => unreachable!(),
                 }
@@ -208,8 +226,12 @@ pub fn gather_kv_cache(
                 slice_ptr(vc_s.as_cuda_slice::<F8E4M3>()?, vc_l.start_offset())
             } else {
                 match cache_dtype {
-                    DType::F16 => slice_ptr(vc_s.as_cuda_slice::<half::f16>()?, vc_l.start_offset()),
-                    DType::BF16 => slice_ptr(vc_s.as_cuda_slice::<half::bf16>()?, vc_l.start_offset()),
+                    DType::F16 => {
+                        slice_ptr(vc_s.as_cuda_slice::<half::f16>()?, vc_l.start_offset())
+                    }
+                    DType::BF16 => {
+                        slice_ptr(vc_s.as_cuda_slice::<half::bf16>()?, vc_l.start_offset())
+                    }
                     DType::F32 => slice_ptr(vc_s.as_cuda_slice::<f32>()?, vc_l.start_offset()),
                     _ => unreachable!(),
                 }
@@ -312,5 +334,4 @@ pub fn gather_kv_cache(
 
         Ok((k_out, v_out))
     }
-
 }

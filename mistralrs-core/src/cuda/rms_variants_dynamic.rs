@@ -131,11 +131,17 @@ mod tests {
                         &input, &residual, &weight, optional, &weight, 1e-6, 1e-6,
                     )?;
                     let expect = if optional.is_some() { 1.0f32 } else { 2.0 };
-                    let actual = result.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                    let actual = result
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?;
                     for v in actual {
                         assert!((v - expect).abs() <= 0.02, "{v} != {expect}");
                     }
-                    let values = again.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                    let values = again
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?;
                     for v in values {
                         assert!((v - 1.0).abs() <= 0.02, "{v} != 1.0");
                     }

@@ -270,7 +270,9 @@ impl CustomOp2 for Fp8BlockwiseDequantize {
                     drop(output_guard);
                     CudaStorage::wrap_cuda_slice(output, weight_s.device().clone())
                 }
-                other => candle_core::bail!("unexpected out type of fp8 blockwise dequant {other:?}"),
+                other => {
+                    candle_core::bail!("unexpected out type of fp8 blockwise dequant {other:?}")
+                }
             };
 
             Ok((res, weight_l.shape().clone()))
@@ -497,7 +499,9 @@ pub fn fp8_blockwise_quantize(
                         )
                     };
                 }
-                other => candle_core::bail!("unexpected input type for fp8 blockwise quant: {other:?}"),
+                other => {
+                    candle_core::bail!("unexpected input type for fp8 blockwise quant: {other:?}")
+                }
             }
 
             // Drop guards before moving the buffers
@@ -770,18 +774,18 @@ pub fn fp8_blockwise_matmul(
     use crate::{blockwise_fp8::ffi, utils::slice_ptr};
 
     #[cfg(feature = "dkr-quant-gemv")]
-    if let Some(output) = crate::quantized_gemv_dynamic::try_fp8(
-        input, weight, scales, weight_block_size,
-    )? {
+    if let Some(output) =
+        crate::quantized_gemv_dynamic::try_fp8(input, weight, scales, weight_block_size)?
+    {
         return Ok(output);
     }
 
     // Larger-M prefill: opt-in fused external PTX. The decode GEMV above
     // and the optimized static GEMM below remain independently selectable.
     #[cfg(feature = "dkr-quant-gemm")]
-    if let Some(output) = crate::quantized_gemm_dynamic::try_fp8(
-        input, weight, scales, weight_block_size,
-    )? {
+    if let Some(output) =
+        crate::quantized_gemm_dynamic::try_fp8(input, weight, scales, weight_block_size)?
+    {
         return Ok(output);
     }
 
@@ -957,7 +961,9 @@ pub fn fp8_indexed_moe_gemm(
 
     #[cfg(feature = "dkr-static-closure-probe")]
     {
-        candle_core::bail!("DKR_STATIC_CLOSURE: blockwise FP8 indexed signature requires typed routed dispatch");
+        candle_core::bail!(
+            "DKR_STATIC_CLOSURE: blockwise FP8 indexed signature requires typed routed dispatch"
+        );
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     {

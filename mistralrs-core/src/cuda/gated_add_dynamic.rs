@@ -211,7 +211,10 @@ mod tests {
                 let prepared_before = THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len());
                 let repeated = try_sigmoid_gated_add(&residual, &value, &gate)?
                     .expect("eligible gated add must use DKR");
-                assert_eq!(prepared_before, THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len()));
+                assert_eq!(
+                    prepared_before,
+                    THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len())
+                );
                 let expected = &residual + value.broadcast_mul(&candle_nn::ops::sigmoid(&gate)?)?;
                 assert_eq!(
                     output.to_dtype(DType::F32)?.to_vec2::<f32>()?,

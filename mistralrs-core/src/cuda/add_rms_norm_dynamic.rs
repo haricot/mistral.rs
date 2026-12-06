@@ -95,8 +95,11 @@ pub fn cuda_add_rms_norm(
     let (input_storage, input_layout) = input.storage_and_layout();
     let (residual_storage, residual_layout) = residual.storage_and_layout();
     let (weight_storage, weight_layout) = weight.storage_and_layout();
-    let (Storage::Cuda(input_storage), Storage::Cuda(residual_storage), Storage::Cuda(weight_storage)) =
-        (&*input_storage, &*residual_storage, &*weight_storage)
+    let (
+        Storage::Cuda(input_storage),
+        Storage::Cuda(residual_storage),
+        Storage::Cuda(weight_storage),
+    ) = (&*input_storage, &*residual_storage, &*weight_storage)
     else {
         candle_core::bail!("cuda_add_rms_norm requires CUDA input, residual and weight");
     };
@@ -106,15 +109,11 @@ pub fn cuda_add_rms_norm(
 
     macro_rules! launch {
         ($type:ty, $element:expr) => {{
-            let (src, _src_guard) = input_storage
-                .as_cuda_slice::<$type>()?
-                .device_ptr(&stream);
+            let (src, _src_guard) = input_storage.as_cuda_slice::<$type>()?.device_ptr(&stream);
             let (res, _res_guard) = residual_storage
                 .as_cuda_slice::<$type>()?
                 .device_ptr(&stream);
-            let (wgt, _wgt_guard) = weight_storage
-                .as_cuda_slice::<$type>()?
-                .device_ptr(&stream);
+            let (wgt, _wgt_guard) = weight_storage.as_cuda_slice::<$type>()?.device_ptr(&stream);
             let mut residual_out = unsafe { cuda.alloc::<$type>(elements)? };
             let mut norm_out = unsafe { cuda.alloc::<$type>(elements)? };
             let (sum_dst, _sum_guard) = residual_out.device_ptr_mut(&stream);
@@ -131,7 +130,10 @@ pub fn cuda_add_rms_norm(
                     .iter()
                     .all(|ptr| ptr % 16 == 0);
             let block = if vectorized {
-                (columns / 8).div_ceil(32).saturating_mul(32).clamp(32, 1024)
+                (columns / 8)
+                    .div_ceil(32)
+                    .saturating_mul(32)
+                    .clamp(32, 1024)
             } else if columns < 1024 {
                 32
             } else {
@@ -242,28 +244,42 @@ mod tests {
                 let weight = Tensor::ones(columns, dtype, &device)?;
                 let (sum, norm) = cuda_add_rms_norm(&input, &residual, &weight, 1e-6)?;
                 let cached = THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len());
-                let (sum_again, norm_again) =
-                    cuda_add_rms_norm(&input, &residual, &weight, 1e-6)?;
+                let (sum_again, norm_again) = cuda_add_rms_norm(&input, &residual, &weight, 1e-6)?;
                 assert_eq!(cached, THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len()));
                 let expected = (&input + &residual)?;
                 assert_eq!(
                     sum.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,
-                    expected.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?
+                    expected
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?
                 );
                 let oracle = candle_nn::ops::rms_norm(&expected.contiguous()?, &weight, 1e-6)?;
                 let actual = norm.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
-                let reference = oracle.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let reference = oracle
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 let tolerance = if dtype == DType::F32 { 1e-5 } else { 2e-2 };
                 for (got, want) in actual.iter().zip(reference.iter()) {
-                    assert!((got - want).abs() <= tolerance, "{dtype:?}: {got} != {want}");
+                    assert!(
+                        (got - want).abs() <= tolerance,
+                        "{dtype:?}: {got} != {want}"
+                    );
                 }
                 assert_eq!(
                     sum.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,
-                    sum_again.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?
+                    sum_again
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?
                 );
                 assert_eq!(
                     norm.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?,
-                    norm_again.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?
+                    norm_again
+                        .to_dtype(DType::F32)?
+                        .flatten_all()?
+                        .to_vec1::<f32>()?
                 );
             }
         }

@@ -55,9 +55,9 @@ pub use audio_output::{
 };
 mod cuda;
 #[cfg(feature = "dkr-static-closure-probe")]
-pub use cuda::router_topk_dynamic::{dkr_moe_router_requirement, dkr_small_topk_requirement};
-#[cfg(feature = "dkr-static-closure-probe")]
 pub use cuda::large_topk_dynamic::{dkr_large_topk_requirements, DkrLargeTopKMode};
+#[cfg(feature = "dkr-static-closure-probe")]
+pub use cuda::router_topk_dynamic::{dkr_moe_router_requirement, dkr_small_topk_requirement};
 mod device_map;
 mod engine;
 mod lora;
@@ -3121,10 +3121,10 @@ mod tests {
     }
 }
 
-#[cfg(all(test,feature="dkr-sm61-experimental"))]
+#[cfg(all(test, feature = "dkr-sm61-experimental"))]
 mod dkr_s6_native;
 
-#[cfg(all(test,feature="dkr-sm61-experimental"))]
+#[cfg(all(test, feature = "dkr-sm61-experimental"))]
 mod dkr_s683;
 
 #[cfg(feature = "dkr-static-closure-probe")]

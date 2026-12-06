@@ -1,6 +1,6 @@
-use candle_core::Result;
 #[cfg(test)]
 use candle_core::Device;
+use candle_core::Result;
 use mistralrs_kernel_runtime::universal_cuda::KernelExecutionCache;
 use std::sync::OnceLock;
 

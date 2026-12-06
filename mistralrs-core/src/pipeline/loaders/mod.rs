@@ -1262,41 +1262,57 @@ pub trait DeviceMappedModelLoader {
         let model = self.model_config(config)?;
         let layers = model.num_layers();
         anyhow::ensure!(layers > 0 && layers <= 65536, "invalid model layer count");
-        let layer_facts: Vec<_> = (0..layers).map(|i| {
-            let paged = model.layer_has_paged_kv_cache(i);
-            json!({
-                "layer": i,
-                "paged_kv": paged,
-                "attention": if paged {
-                    json!({
-                        "q_heads": model.num_attn_heads_for_layer(i),
-                        "kv_heads": model.num_kv_heads_for_layer(i),
-                        "k_head_dim": model.k_head_dim_for_layer(i),
-                        "v_head_dim": model.v_head_dim_for_layer(i),
-                        "sliding_window": model.sliding_window_for_layer(i),
-                        "owns_kv": model.uses_own_kv_cache_for_layer(i),
-                        "config_kv_layout": format!("{:?}", model.kv_cache_layout_for_layer(i)),
-                    })
-                } else { serde_json::Value::Null },
+        let layer_facts: Vec<_> = (0..layers)
+            .map(|i| {
+                let paged = model.layer_has_paged_kv_cache(i);
+                json!({
+                    "layer": i,
+                    "paged_kv": paged,
+                    "attention": if paged {
+                        json!({
+                            "q_heads": model.num_attn_heads_for_layer(i),
+                            "kv_heads": model.num_kv_heads_for_layer(i),
+                            "k_head_dim": model.k_head_dim_for_layer(i),
+                            "v_head_dim": model.v_head_dim_for_layer(i),
+                            "sliding_window": model.sliding_window_for_layer(i),
+                            "owns_kv": model.uses_own_kv_cache_for_layer(i),
+                            "config_kv_layout": format!("{:?}", model.kv_cache_layout_for_layer(i)),
+                        })
+                    } else { serde_json::Value::Null },
+                })
             })
-        }).collect();
+            .collect();
         let facts = BTreeMap::from([
             ("num_layers".into(), json!(layers)),
             ("max_seq_len".into(), json!(model.max_seq_len())),
             ("hidden_size".into(), json!(model.hidden_size())),
-            ("selected_activation_dtype".into(), json!(format!("{activation_dtype:?}").to_ascii_lowercase())),
+            (
+                "selected_activation_dtype".into(),
+                json!(format!("{activation_dtype:?}").to_ascii_lowercase()),
+            ),
             ("layers".into(), json!(layer_facts)),
-            ("metadata_source".into(), json!("normalized_model_config_only")),
+            (
+                "metadata_source".into(),
+                json!("normalized_model_config_only"),
+            ),
         ]);
         Ok(CapabilityComponent {
-            id: id.into(), role: role.into(), metadata_sha256: digest(config.as_bytes()),
-            facts, requirements: Vec::new(),
-            unresolved: ["checkpoint_tensor_metadata", "actual_device_and_cache_layout",
-                         "layer_operation_and_quantization_inventory", "auxiliary_and_request_paths"]
-                .into_iter().map(str::to_owned).collect(),
+            id: id.into(),
+            role: role.into(),
+            metadata_sha256: digest(config.as_bytes()),
+            facts,
+            requirements: Vec::new(),
+            unresolved: [
+                "checkpoint_tensor_metadata",
+                "actual_device_and_cache_layout",
+                "layer_operation_and_quantization_inventory",
+                "auxiliary_and_request_paths",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         })
     }
-
 
     fn supports_checkpoint_weight_inventory(&self, _config: &str) -> Result<bool> {
         Ok(true)

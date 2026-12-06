@@ -5,14 +5,14 @@ use std::{env, fs, path::PathBuf};
 #[allow(dead_code)]
 #[path = "src/universal.rs"]
 mod universal;
-use universal::KernelCatalog;
 use std::collections::BTreeMap;
-#[allow(dead_code)]
-#[path = "src/model_scope.rs"]
-mod model_scope;
+use universal::KernelCatalog;
 #[allow(dead_code)]
 #[path = "src/math_policy.rs"]
 mod math_policy;
+#[allow(dead_code)]
+#[path = "src/model_scope.rs"]
+mod model_scope;
 #[allow(dead_code)]
 #[path = "src/numerical_qualification.rs"]
 mod numerical_qualification;
@@ -32,7 +32,10 @@ fn main() -> Result<()> {
     const QUALIFICATION_HASH_ENV: &str = "DKR_EMBED_QUALIFICATION_SHA256";
     println!("cargo:rerun-if-env-changed={QUALIFICATION_ENV}");
     println!("cargo:rerun-if-env-changed={QUALIFICATION_HASH_ENV}");
-    let qualification_input = match (env::var_os(QUALIFICATION_ENV), env::var(QUALIFICATION_HASH_ENV)) {
+    let qualification_input = match (
+        env::var_os(QUALIFICATION_ENV),
+        env::var(QUALIFICATION_HASH_ENV),
+    ) {
         (None, Err(env::VarError::NotPresent)) => None,
         (Some(path), Ok(hash)) => Some((PathBuf::from(path), hash)),
         _ => anyhow::bail!("qualification file and expected SHA-256 must be supplied together"),
@@ -63,13 +66,19 @@ fn main() -> Result<()> {
         let mut verified_scope = None;
         if let Some((receipt, raw)) = math_policy::read(&root)? {
             receipt.verify_catalog(&catalog)?;
-            println!("cargo:rerun-if-changed={}", root.join(math_policy::FILENAME).display());
+            println!(
+                "cargo:rerun-if-changed={}",
+                root.join(math_policy::FILENAME).display()
+            );
             let path = out.join(math_policy::FILENAME);
             fs::write(&path, &raw)?;
             policy_literal = format!("Some(include_str!({path:?}))");
             let hash = digest(&raw);
             policy_digest_literal = format!("Some({hash:?})");
-            println!("cargo:warning=DKR_TYPED_MATH_POLICY=VERIFIED images={} receipt_sha256={hash}", receipt.images.len());
+            println!(
+                "cargo:warning=DKR_TYPED_MATH_POLICY=VERIFIED images={} receipt_sha256={hash}",
+                receipt.images.len()
+            );
             verified_math = Some((receipt, hash));
         } else {
             anyhow::ensure!(!require_policy, "required math policy receipt missing");
@@ -85,8 +94,12 @@ fn main() -> Result<()> {
         if let Some((path, expected)) = &qualification_input {
             println!("cargo:rerun-if-changed={}", path.display());
             let (receipt, raw) = numerical_qualification::read(path, expected)?;
-            let scope = verified_scope.as_ref().ok_or_else(|| anyhow::anyhow!("qualification requires active scope receipt"))?;
-            let (math, math_hash) = verified_math.as_ref().ok_or_else(|| anyhow::anyhow!("qualification requires MathPolicy receipt"))?;
+            let scope = verified_scope
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("qualification requires active scope receipt"))?;
+            let (math, math_hash) = verified_math
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("qualification requires MathPolicy receipt"))?;
             receipt.verify_catalog(&catalog, scope, math, math_hash)?;
             let copy = out.join(numerical_qualification::FILENAME);
             fs::write(&copy, &raw)?;
@@ -115,18 +128,22 @@ fn main() -> Result<()> {
         for module in modules {
             let m = &module.manifest;
             let hash = m.sha256.to_ascii_lowercase();
-            if !ptx_images.contains_key(&hash) {
-                let copy = out.join(format!("dkr-typed-{hash}.ptx"));
+            if let std::collections::btree_map::Entry::Vacant(entry) = ptx_images.entry(hash) {
+                let copy = out.join(format!("dkr-typed-{}.ptx", entry.key()));
                 fs::write(&copy, module.ptx.as_bytes())?;
-                ptx_images.insert(hash, copy);
+                entry.insert(copy);
             }
             if let Some(image) = &module.cubin {
-                let hash = m.cubin_sha256.as_ref().expect("validated paired CUBIN hash")
+                let hash = m
+                    .cubin_sha256
+                    .as_ref()
+                    .expect("validated paired CUBIN hash")
                     .to_ascii_lowercase();
-                if !cubin_images.contains_key(&hash) {
-                    let copy = out.join(format!("dkr-typed-{hash}.cubin"));
+                if let std::collections::btree_map::Entry::Vacant(entry) = cubin_images.entry(hash)
+                {
+                    let copy = out.join(format!("dkr-typed-{}.cubin", entry.key()));
                     fs::write(&copy, image.as_ref())?;
-                    cubin_images.insert(hash, copy);
+                    entry.insert(copy);
                 }
             }
             rows.push(serde_json::json!({
@@ -135,27 +152,37 @@ fn main() -> Result<()> {
             }));
         }
     }
-    anyhow::ensure!(!require_policy || policy_literal != "None",
-        "required math policy needs an embedded catalogue");
-    anyhow::ensure!(qualification_input.is_none() || qualification_literal != "None",
-        "qualification receipt needs an embedded catalogue");
+    anyhow::ensure!(
+        !require_policy || policy_literal != "None",
+        "required math policy needs an embedded catalogue"
+    );
+    anyhow::ensure!(
+        qualification_input.is_none() || qualification_literal != "None",
+        "qualification receipt needs an embedded catalogue"
+    );
     // One include per unique image, not per logical profile. Keep the
     // metadata in a compact data file instead of a giant constructor MIR.
     // The build verifier above still checks all images, ABI and scope receipt.
     let source = if rows.is_empty() {
-        "fn load() -> Result<KernelCatalog> { Err(anyhow!(\"typed artifacts were not embedded\")) }".into()
+        "fn load() -> Result<KernelCatalog> { Err(anyhow!(\"typed artifacts were not embedded\")) }"
+            .into()
     } else {
         let metadata = out.join("dkr-typed-metadata.json");
         fs::write(&metadata, serde_json::to_vec(&rows)?)?;
-        let ptx = ptx_images.iter().map(|(hash, path)|
-            format!("({hash:?}, include_str!({path:?}))"))
-            .collect::<Vec<_>>().join(",\n");
-        let cubin = cubin_images.iter().map(|(hash, path)|
-            format!("({hash:?}, include_bytes!({path:?}))"))
-            .collect::<Vec<_>>().join(",\n");
+        let ptx = ptx_images
+            .iter()
+            .map(|(hash, path)| format!("({hash:?}, include_str!({path:?}))"))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        let cubin = cubin_images
+            .iter()
+            .map(|(hash, path)| format!("({hash:?}, include_bytes!({path:?}))"))
+            .collect::<Vec<_>>()
+            .join(",\n");
         println!("cargo:warning=DKR_TYPED_EMBED_LAYOUT profiles={} unique_ptx={} unique_cubin={} metadata_bytes={}",
             rows.len(), ptx_images.len(), cubin_images.len(), fs::metadata(&metadata)?.len());
-        format!(r#"
+        format!(
+            r#"
 static PTX_IMAGES: &[(&str, &str)] = &[{ptx}];
 static CUBIN_IMAGES: &[(&str, &[u8])] = &[{cubin}];
 static METADATA: &str = include_str!({metadata:?});
@@ -194,7 +221,8 @@ fn load() -> Result<KernelCatalog> {{
     }}
     KernelCatalog::from_build_verified(modules)
 }}
-"#)
+"#
+        )
     };
     fs::write(out.join("dkr_typed_embedded.rs"), format!(
         "pub const ROOT: Option<&str> = {root_literal};\npub const SCOPE_RECEIPT: Option<&str> = {scope_literal};\npub const MATH_POLICY_RECEIPT: Option<&str> = {policy_literal};\npub const MATH_POLICY_RECEIPT_SHA256: Option<&str> = {policy_digest_literal};\npub const NUMERICAL_QUALIFICATION_RECEIPT: Option<&str> = {qualification_literal};\npub const NUMERICAL_QUALIFICATION_RECEIPT_SHA256: Option<&str> = {qualification_digest_literal};\n{source}\n"

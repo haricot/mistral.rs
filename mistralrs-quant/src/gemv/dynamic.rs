@@ -42,9 +42,15 @@ fn prepare_plan(key: PlanKey, device: &candle_core::Device) -> Result<Prevalidat
     }
     args.extend([
         tensor(dtype, vec![key.batch, key.rows]),
-        Argument::Scalar { dtype: ElementType::U32 },
-        Argument::Scalar { dtype: ElementType::U32 },
-        Argument::Scalar { dtype: ElementType::U32 },
+        Argument::Scalar {
+            dtype: ElementType::U32,
+        },
+        Argument::Scalar {
+            dtype: ElementType::U32,
+        },
+        Argument::Scalar {
+            dtype: ElementType::U32,
+        },
     ]);
     let mut request = LaunchRequest {
         operation: format!("linear.gemv.{mode}.b128.v1"),
@@ -86,8 +92,11 @@ pub(super) fn try_gemv(
         || bias.is_some_and(|bias| !x.device().same_device(bias.device()))
         || weight.dtype() != x.dtype()
         || bias.is_some_and(|bias| bias.dtype() != x.dtype() || bias.dims() != [rows])
-        || rows == 0 || batch == 0 || columns == 0
-        || rows > u32::MAX as usize || columns > u32::MAX as usize
+        || rows == 0
+        || batch == 0
+        || columns == 0
+        || rows > u32::MAX as usize
+        || columns > u32::MAX as usize
         || batch > u32::MAX as usize
     {
         return Ok(None);
@@ -100,11 +109,16 @@ pub(super) fn try_gemv(
         .ok_or_else(|| candle_core::Error::msg("DKR GEMV: output size overflow"))?;
     let device = x.device().as_cuda_device()?;
     let stream = device.cuda_stream();
-    let key = PlanKey { dtype: x.dtype(), batch, rows, columns, has_bias: bias.is_some() };
+    let key = PlanKey {
+        dtype: x.dtype(),
+        batch,
+        rows,
+        columns,
+        has_bias: bias.is_some(),
+    };
     let (weight_storage, weight_layout) = weight.storage_and_layout();
     let (x_storage, x_layout) = x.storage_and_layout();
-    let (Storage::Cuda(weight_storage), Storage::Cuda(x_storage)) =
-        (&*weight_storage, &*x_storage)
+    let (Storage::Cuda(weight_storage), Storage::Cuda(x_storage)) = (&*weight_storage, &*x_storage)
     else {
         candle_core::bail!("DKR GEMV requires CUDA storage");
     };
@@ -154,8 +168,11 @@ pub(super) fn try_gemv(
                                     if key.has_bias {
                                         builder.arg(&bias_ptr);
                                     }
-                                    builder.arg(&output_ptr)
-                                        .arg(&rows_u32).arg(&columns_u32).arg(&batch_u32);
+                                    builder
+                                        .arg(&output_ptr)
+                                        .arg(&rows_u32)
+                                        .arg(&columns_u32)
+                                        .arg(&batch_u32);
                                     builder.launch(config)?;
                                     Ok(())
                                 })
@@ -206,17 +223,18 @@ mod tests {
                     .to_dtype(dtype)?;
                 let w = Tensor::from_vec(w_values.clone(), (rows, columns), &device)?
                     .to_dtype(dtype)?;
-                let bias = Tensor::from_vec(bias_values.clone(), rows, &device)?
-                    .to_dtype(dtype)?;
+                let bias = Tensor::from_vec(bias_values.clone(), rows, &device)?.to_dtype(dtype)?;
                 for with_bias in [false, true] {
                     let b = with_bias.then_some(&bias);
                     let output = super::super::gemv(&x, &w, b)?;
                     let actual = output.to_dtype(DType::F32)?.to_vec2::<f32>()?;
                     for row in 0..batch {
                         for col in 0..rows {
-                            let expected = (0..columns).map(|idx| {
-                                x_values[row * columns + idx] * w_values[col * columns + idx]
-                            }).sum::<f32>()
+                            let expected = (0..columns)
+                                .map(|idx| {
+                                    x_values[row * columns + idx] * w_values[col * columns + idx]
+                                })
+                                .sum::<f32>()
                                 + if with_bias { bias_values[col] } else { 0.0 };
                             let tolerance = if dtype == DType::BF16 { 0.025 } else { 0.008 };
                             assert!(
@@ -234,10 +252,7 @@ mod tests {
                         cached,
                         THREAD_LAUNCH_PLANS.with(|cache| cache.borrow().len())
                     );
-                    assert_eq!(
-                        actual,
-                        repeated.to_dtype(DType::F32)?.to_vec2::<f32>()?
-                    );
+                    assert_eq!(actual, repeated.to_dtype(DType::F32)?.to_vec2::<f32>()?);
                 }
             }
         }

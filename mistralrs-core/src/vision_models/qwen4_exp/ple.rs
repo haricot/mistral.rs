@@ -385,7 +385,7 @@ impl PleLayer {
             #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
             hash_ffi: hash.ffi()?,
             #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
-            hash_ffi: crate::cuda::qwen4_exp::PleHashDeviceParams::new(&hash.ffi()?,&device)?,
+            hash_ffi: crate::cuda::qwen4_exp::PleHashDeviceParams::new(&hash.ffi()?, &device)?,
             table,
             #[cfg(feature = "cuda")]
             table_resource_id,

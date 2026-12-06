@@ -18,7 +18,9 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 
 fn enabled() -> bool {
-    if cfg!(feature = "dkr-static-closure-probe") { return true; }
+    if cfg!(feature = "dkr-static-closure-probe") {
+        return true;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("MISTRALRS_DKR_QUANT_GEMV").map_or(true, |value| value != "0")
@@ -50,7 +52,7 @@ struct Key {
 
 thread_local! {
     static HOT: RefCell<LaunchPlanCache<Key, PrevalidatedLaunchPlan>> =
-        RefCell::new(LaunchPlanCache::new());
+        const { RefCell::new(LaunchPlanCache::new()) };
 }
 
 fn tensor(dtype: ElementType, dims: Vec<usize>, repr: Option<&str>) -> Argument {
@@ -96,15 +98,25 @@ fn prepare(key: Key, device: &candle_core::Device) -> Result<PrevalidatedLaunchP
         tensor(dtype, vec![key.m, key.k], None),
         tensor(weight_dtype, weight_shape, Some(weight_repr)),
         tensor(
-            scale_dtype, vec![key.scale_rows, key.scale_cols], Some(scale_repr),
+            scale_dtype,
+            vec![key.scale_rows, key.scale_cols],
+            Some(scale_repr),
         ),
     ];
     if key.has_bias {
         args.push(tensor(dtype, vec![key.n], None));
     }
     args.push(tensor(dtype, vec![key.m, key.n], None));
-    args.extend((0..if key.fmt == Format::Fp8Blockwise { 6 } else { 3 })
-        .map(|_| Argument::Scalar { dtype: ElementType::U32 }));
+    args.extend(
+        (0..if key.fmt == Format::Fp8Blockwise {
+            6
+        } else {
+            3
+        })
+            .map(|_| Argument::Scalar {
+                dtype: ElementType::U32,
+            }),
+    );
     let mut request = LaunchRequest {
         operation: operation.to_owned(),
         cc: 0,
@@ -122,7 +134,8 @@ fn prepare(key: Key, device: &candle_core::Device) -> Result<PrevalidatedLaunchP
     if prepared.manifest.block != [BLOCK as u32, 1, 1] {
         candle_core::bail!("unexpected quantized GEMV block geometry");
     }
-    prepared.prevalidate_launch(&request, device)
+    prepared
+        .prevalidate_launch(&request, device)
         .map_err(|error| candle_core::Error::msg(error.to_string()))
 }
 
@@ -139,13 +152,19 @@ fn try_gemv(
         return Ok(None);
     }
     if !matches!(input.dtype(), DType::F16 | DType::BF16)
-        || input.rank() != 2 || weight.rank() != 2 || scales.rank() != 2
-        || !input.is_contiguous() || !weight.is_contiguous() || !scales.is_contiguous()
+        || input.rank() != 2
+        || weight.rank() != 2
+        || scales.rank() != 2
+        || !input.is_contiguous()
+        || !weight.is_contiguous()
+        || !scales.is_contiguous()
         || !input.device().is_cuda()
         || !input.device().same_device(weight.device())
         || !input.device().same_device(scales.device())
         || bias.is_some_and(|b| {
-            b.dtype() != input.dtype() || b.rank() != 1 || !b.is_contiguous()
+            b.dtype() != input.dtype()
+                || b.rank() != 1
+                || !b.is_contiguous()
                 || !input.device().same_device(b.device())
         })
     {
@@ -153,9 +172,15 @@ fn try_gemv(
     }
     let (m, k) = input.dims2()?;
     let (n, weight_width) = weight.dims2()?;
-    if m == 0 || m > MAX_BATCH || k == 0 || n == 0
-        || block_x == 0 || block_y == 0
-        || [m, n, k, block_x, block_y].iter().any(|&x| x > u32::MAX as usize)
+    if m == 0
+        || m > MAX_BATCH
+        || k == 0
+        || n == 0
+        || block_x == 0
+        || block_y == 0
+        || [m, n, k, block_x, block_y]
+            .iter()
+            .any(|&x| x > u32::MAX as usize)
         || bias.is_some_and(|b| b.dims() != [n])
     {
         return Ok(None);
@@ -164,7 +189,8 @@ fn try_gemv(
         Format::Fp8Blockwise => {
             if weight.dtype() != DType::F8E4M3
                 || scales.dtype() != DType::F32
-                || weight_width != k || bias.is_some()
+                || weight_width != k
+                || bias.is_some()
             {
                 return Ok(None);
             }
@@ -173,7 +199,8 @@ fn try_gemv(
         Format::Mxfp4 => {
             if weight.dtype() != DType::U8
                 || scales.dtype() != DType::U8
-                || k % 32 != 0 || weight_width != k / 2
+                || k % 32 != 0
+                || weight_width != k / 2
             {
                 return Ok(None);
             }
@@ -188,8 +215,16 @@ fn try_gemv(
     }
 
     let key = Key {
-        fmt, dtype: input.dtype(), m, n, k, scale_rows, scale_cols,
-        block_y, block_x, has_bias: bias.is_some(),
+        fmt,
+        dtype: input.dtype(),
+        m,
+        n,
+        k,
+        scale_rows,
+        scale_cols,
+        block_y,
+        block_x,
+        has_bias: bias.is_some(),
     };
     let cuda = input.device().as_cuda_device()?;
     let stream = cuda.cuda_stream();
@@ -217,26 +252,35 @@ fn try_gemv(
                 macro_rules! launch {
                     ($ty:ty, $wt:ty, $st:ty) => {{
                         let (xp, _xg) = slice_ptr_on_stream(
-                            xs.as_cuda_slice::<$ty>()?, xl.start_offset(), &stream,
+                            xs.as_cuda_slice::<$ty>()?,
+                            xl.start_offset(),
+                            &stream,
                         );
                         let (wp, _wg) = slice_ptr_on_stream(
-                            ws.as_cuda_slice::<$wt>()?, wl.start_offset(), &stream,
+                            ws.as_cuda_slice::<$wt>()?,
+                            wl.start_offset(),
+                            &stream,
                         );
                         let (sp, _sg) = slice_ptr_on_stream(
-                            ss_storage.as_cuda_slice::<$st>()?, sl.start_offset(), &stream,
+                            ss_storage.as_cuda_slice::<$st>()?,
+                            sl.start_offset(),
+                            &stream,
                         );
                         let (bp, _bg) = if let Some((ref bs, bl)) = bias_storage {
                             let Storage::Cuda(bs) = &**bs else {
                                 candle_core::bail!("DKR quantized GEMV requires CUDA bias");
                             };
                             let (ptr, guard) = slice_ptr_on_stream(
-                                bs.as_cuda_slice::<$ty>()?, bl.start_offset(), &stream,
+                                bs.as_cuda_slice::<$ty>()?,
+                                bl.start_offset(),
+                                &stream,
                             );
                             (ptr, Some(guard))
                         } else {
                             (0u64, None)
                         };
-                        let count = m.checked_mul(n)
+                        let count = m
+                            .checked_mul(n)
                             .ok_or_else(|| candle_core::Error::msg("GEMV count overflow"))?;
                         let mut output = unsafe { cuda.alloc::<$ty>(count)? };
                         {
@@ -255,21 +299,18 @@ fn try_gemv(
                                     launch.launch(config)?;
                                     Ok(())
                                 })
-                            }.map_err(|error| candle_core::Error::msg(error.to_string()))?;
+                            }
+                            .map_err(|error| candle_core::Error::msg(error.to_string()))?;
                         }
                         let output = CudaStorage::wrap_cuda_slice(output, cuda.clone());
                         Ok(Some(Tensor::from((Storage::Cuda(output), (m, n)))))
                     }};
                 }
                 match (key.fmt, key.dtype) {
-                    (Format::Fp8Blockwise, DType::F16) =>
-                        launch!(half::f16, float8::F8E4M3, f32),
-                    (Format::Fp8Blockwise, DType::BF16) =>
-                        launch!(half::bf16, float8::F8E4M3, f32),
-                    (Format::Mxfp4, DType::F16) =>
-                        launch!(half::f16, u8, u8),
-                    (Format::Mxfp4, DType::BF16) =>
-                        launch!(half::bf16, u8, u8),
+                    (Format::Fp8Blockwise, DType::F16) => launch!(half::f16, float8::F8E4M3, f32),
+                    (Format::Fp8Blockwise, DType::BF16) => launch!(half::bf16, float8::F8E4M3, f32),
+                    (Format::Mxfp4, DType::F16) => launch!(half::f16, u8, u8),
+                    (Format::Mxfp4, DType::BF16) => launch!(half::bf16, u8, u8),
                     _ => unreachable!(),
                 }
             },
@@ -312,26 +353,21 @@ mod tests {
             for m in [1usize, 3] {
                 let n = 7usize;
                 let k = 64usize;
-                let x_f32: Vec<f32> =
-                    (0..m*k).map(|i| ((i % 7) as f32 - 3.0) * 0.125).collect();
+                let x_f32: Vec<f32> = (0..m * k).map(|i| ((i % 7) as f32 - 3.0) * 0.125).collect();
                 let x = Tensor::from_vec(x_f32.clone(), (m, k), &dev)?.to_dtype(dtype)?;
                 let fp8_weight_f32: Vec<f32> =
-                    (0..n*k).map(|i| ((i % 7) as f32 - 3.0) * 0.5).collect();
-                let fp8_weight = Tensor::from_vec(
-                    fp8_weight_f32.clone(), (n, k), &dev,
-                )?.to_dtype(DType::F8E4M3)?;
-                let fp8_scale = Tensor::from_vec(
-                    vec![0.5f32; n * k/16], (n, k/16), &dev,
-                )?;
-                let fp8_y = try_fp8(
-                    &x, &fp8_weight, &fp8_scale, &[1, 16],
-                )?.ok_or_else(|| candle_core::Error::msg("DKR FP8 GEMV not selected"))?;
+                    (0..n * k).map(|i| ((i % 7) as f32 - 3.0) * 0.5).collect();
+                let fp8_weight = Tensor::from_vec(fp8_weight_f32.clone(), (n, k), &dev)?
+                    .to_dtype(DType::F8E4M3)?;
+                let fp8_scale = Tensor::from_vec(vec![0.5f32; n * k / 16], (n, k / 16), &dev)?;
+                let fp8_y = try_fp8(&x, &fp8_weight, &fp8_scale, &[1, 16])?
+                    .ok_or_else(|| candle_core::Error::msg("DKR FP8 GEMV not selected"))?;
                 let fp8_actual = fp8_y.to_dtype(DType::F32)?.to_vec2::<f32>()?;
                 for row in 0..m {
                     for col in 0..n {
-                        let expected: f32 = (0..k).map(|i|
-                            x_f32[row*k+i] * fp8_weight_f32[col*k+i] * 0.5
-                        ).sum();
+                        let expected: f32 = (0..k)
+                            .map(|i| x_f32[row * k + i] * fp8_weight_f32[col * k + i] * 0.5)
+                            .sum();
                         // All fixture inputs, decoded weights, products and
                         // partial sums are exactly representable in F32. The
                         // kernel rounds only once, when storing the output.
@@ -350,28 +386,24 @@ mod tests {
                 }
 
                 // Packed low E2M1 code 4 = 2.0, high code 2 = 1.0.
-                let mxfp4_weight = Tensor::from_vec(
-                    vec![0x24u8; n * k/2], (n, k/2), &dev,
-                )?;
-                let scales = Tensor::from_vec(
-                    vec![127u8; n*k/32], (n, k/32), &dev,
-                )?;
-                let bias = Tensor::from_vec(vec![0.25f32; n], n, &dev)?
-                    .to_dtype(dtype)?;
+                let mxfp4_weight = Tensor::from_vec(vec![0x24u8; n * k / 2], (n, k / 2), &dev)?;
+                let scales = Tensor::from_vec(vec![127u8; n * k / 32], (n, k / 32), &dev)?;
+                let bias = Tensor::from_vec(vec![0.25f32; n], n, &dev)?.to_dtype(dtype)?;
                 for with_bias in [false, true] {
                     let selected_bias = with_bias.then_some(&bias);
-                    let actual = try_mxfp4(
-                        &x, &mxfp4_weight, &scales, selected_bias,
-                    )?.ok_or_else(|| candle_core::Error::msg("DKR MXFP4 GEMV not selected"))?
-                        .to_dtype(DType::F32)?.to_vec2::<f32>()?;
+                    let actual = try_mxfp4(&x, &mxfp4_weight, &scales, selected_bias)?
+                        .ok_or_else(|| candle_core::Error::msg("DKR MXFP4 GEMV not selected"))?
+                        .to_dtype(DType::F32)?
+                        .to_vec2::<f32>()?;
                     for row in 0..m {
-                        for col in 0..n {
-                            let expected = (0..k).map(|i|
-                                x_f32[row*k+i] * if i % 2 == 0 {2.0} else {1.0}
-                            ).sum::<f32>() + if with_bias {0.25} else {0.0};
+                        for (col, value) in actual[row][..n].iter().enumerate() {
+                            let expected = (0..k)
+                                .map(|i| x_f32[row * k + i] * if i % 2 == 0 { 2.0 } else { 1.0 })
+                                .sum::<f32>()
+                                + if with_bias { 0.25 } else { 0.0 };
                             assert!(
-                                (actual[row][col] - expected).abs()
-                                    < if dtype == DType::BF16 {0.04} else {0.01},
+                                (value - expected).abs()
+                                    < if dtype == DType::BF16 { 0.04 } else { 0.01 },
                                 "MXFP4 {dtype:?} bias={with_bias} row={row} col={col}"
                             );
                         }

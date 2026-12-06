@@ -2,7 +2,7 @@ use crate::cuda::kernel_runtime::{kernel_cache, LaunchPlanCache};
 use candle_core::{
     backend::BackendStorage,
     cuda::cudarc::driver::{DevicePtr, DevicePtrMut, PushKernelArg},
-    Device, DType, Result, Storage, Tensor,
+    DType, Device, Result, Storage, Tensor,
 };
 use mistralrs_kernel_runtime::universal::{Argument, ElementType, LaunchRequest};
 use mistralrs_kernel_runtime::universal_cuda::PrevalidatedLaunchPlan;
@@ -45,7 +45,9 @@ fn prepare(key: RopeKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
         key.columns as usize,
         key.half_rot as usize,
     );
-    let rows = key.batch.checked_mul(key.sequence)
+    let rows = key
+        .batch
+        .checked_mul(key.sequence)
         .and_then(|x| x.checked_mul(key.heads))
         .ok_or_else(|| candle_core::Error::msg("RMSNorm+RoPE launch grid overflow"))?;
     let mut request = LaunchRequest {
@@ -57,12 +59,24 @@ fn prepare(key: RopeKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
             tensor(key.dtype, vec![b * s, half]),
             tensor(key.dtype, vec![b * s, half]),
             tensor(key.dtype, vec![b, s, h, c]),
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::I32 },
-            Argument::Scalar { dtype: ElementType::F32 },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::I32,
+            },
+            Argument::Scalar {
+                dtype: ElementType::F32,
+            },
         ],
         grid: [rows, 1, 1],
         max_dynamic_shared_mem_bytes: 0,
@@ -92,12 +106,17 @@ pub(crate) fn run(
     if !input.is_contiguous() {
         return Ok(None);
     }
-    let rows = batch.checked_mul(sequence).and_then(|n| n.checked_mul(heads))
+    let rows = batch
+        .checked_mul(sequence)
+        .and_then(|n| n.checked_mul(heads))
         .ok_or_else(|| candle_core::Error::msg("RMSNorm+RoPE row overflow"))?;
-    if rows == 0 || half_rot == 0 || half_rot > columns / 2
+    if rows == 0
+        || half_rot == 0
+        || half_rot > columns / 2
         || rows > u32::MAX as usize
         || [batch, sequence, heads, columns, half_rot]
-            .iter().any(|&n| n > i32::MAX as usize)
+            .iter()
+            .any(|&n| n > i32::MAX as usize)
     {
         candle_core::bail!("invalid contiguous RMSNorm+RoPE launch geometry");
     }
@@ -114,7 +133,11 @@ pub(crate) fn run(
         heads: u32::try_from(heads).map_err(candle_core::Error::wrap)?,
         columns: u32::try_from(columns).map_err(candle_core::Error::wrap)?,
         half_rot: u32::try_from(half_rot).map_err(candle_core::Error::wrap)?,
-        block: if columns < LARGE_BLOCK as usize { WARP } else { LARGE_BLOCK },
+        block: if columns < LARGE_BLOCK as usize {
+            WARP
+        } else {
+            LARGE_BLOCK
+        },
     };
 
     // These are pure contiguous views, not copies. They make the typed ABI
@@ -157,7 +180,8 @@ pub(crate) fn run(
                 let bytes = elements
                     .checked_mul(std::mem::size_of::<$type>())
                     .ok_or_else(|| candle_core::Error::msg("RMSNorm+RoPE offset overflow"))?;
-                address.checked_add(bytes as u64)
+                address
+                    .checked_add(bytes as u64)
                     .ok_or_else(|| candle_core::Error::msg("RMSNorm+RoPE address overflow"))
             };
             let input_addr = ptr_offset(input_ptr, input_layout.start_offset())?;
@@ -182,10 +206,17 @@ pub(crate) fn run(
                             plan.with_prevalidated_launch(|function, config| {
                                 let mut builder = stream.launch_builder(function);
                                 builder
-                                    .arg(&input_addr).arg(&weight_addr)
-                                    .arg(&cos_addr).arg(&sin_addr).arg(&out_addr)
-                                    .arg(&batch).arg(&sequence).arg(&heads)
-                                    .arg(&columns).arg(&half_rot).arg(&epsilon);
+                                    .arg(&input_addr)
+                                    .arg(&weight_addr)
+                                    .arg(&cos_addr)
+                                    .arg(&sin_addr)
+                                    .arg(&out_addr)
+                                    .arg(&batch)
+                                    .arg(&sequence)
+                                    .arg(&heads)
+                                    .arg(&columns)
+                                    .arg(&half_rot)
+                                    .arg(&epsilon);
                                 builder.launch(config)?;
                                 Ok(())
                             })
@@ -227,8 +258,12 @@ mod tests {
                 let sin = Tensor::zeros((1, 2, columns / 2), dtype, &device)?;
                 let actual = super::super::rounded_rope::try_rms_norm_partial_rotary_neox(
                     &x, &weight, &cos, &sin, 1e-6,
-                )?.expect("eligible contiguous RMSNorm+RoPE tensor");
-                let vals = actual.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                )?
+                .expect("eligible contiguous RMSNorm+RoPE tensor");
+                let vals = actual
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 for v in vals {
                     assert!((v - 1.0).abs() < 0.02, "unexpected {v}");
                 }

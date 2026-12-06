@@ -110,7 +110,8 @@ fn abi_c_type(ty: &str) -> String {
 // The ABI module holds one const or struct field per line, so line matching is enough.
 #[cfg(feature = "cuda")]
 fn generate_abi_header(source: &str) -> String {
-    let mut header = String::from("#pragma once\n#define MISTRALRS_CORE_ABI_H\n#include <cstdint>\n\n");
+    let mut header =
+        String::from("#pragma once\n#define MISTRALRS_CORE_ABI_H\n#include <cstdint>\n\n");
     for line in source.lines().map(str::trim) {
         if let Some(item) = line.strip_prefix("pub(crate) const ") {
             let (name, rest) = item.split_once(": ").expect("const type");
@@ -190,10 +191,18 @@ fn main() {
 
     #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
     {
-        assert!(!cfg!(any(feature = "cuda-legacy", feature = "cuda-legacy-bf16",
-            feature = "cuda-legacy-fp8", feature = "cuda-legacy-fp4",
-            feature = "cutile", feature = "flash-attn", feature = "flash-attn-v3")),
-            "DKR closure probe cannot include legacy or separate CUDA producers");
+        assert!(
+            !cfg!(any(
+                feature = "cuda-legacy",
+                feature = "cuda-legacy-bf16",
+                feature = "cuda-legacy-fp8",
+                feature = "cuda-legacy-fp4",
+                feature = "cutile",
+                feature = "flash-attn",
+                feature = "flash-attn-v3"
+            )),
+            "DKR closure probe cannot include legacy or separate CUDA producers"
+        );
         println!("cargo:rerun-if-changed=build.rs");
         println!("cargo:warning=DKR_STATIC_PRODUCER_DISABLED component=mistralrs-core mode=closure-probe");
     }

@@ -75,67 +75,73 @@ pub(crate) fn try_rms_norm_partial_rotary_neox(
         // Typed fusion admits contiguous rows only. Explicit materialization
         // is a correctness route, not a claimed performance optimization.
         return super::rounded_rope_dynamic::run(
-            &input.contiguous()?, weight, cos, sin, epsilon, dimensions, half_rot,
+            &input.contiguous()?,
+            weight,
+            cos,
+            sin,
+            epsilon,
+            dimensions,
+            half_rot,
         );
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     {
-    let dev = input.device().as_cuda_device()?;
-    let stream = dev.cuda_stream();
-    let (input_s, input_l) = input.storage_and_layout();
-    let (weight_s, weight_l) = weight.storage_and_layout();
-    let (cos_s, cos_l) = cos.storage_and_layout();
-    let (sin_s, sin_l) = sin.storage_and_layout();
-    let (
-        Storage::Cuda(input_s),
-        Storage::Cuda(weight_s),
-        Storage::Cuda(cos_s),
-        Storage::Cuda(sin_s),
-    ) = (&*input_s, &*weight_s, &*cos_s, &*sin_s)
-    else {
-        unreachable!()
-    };
-    macro_rules! launch {
-        ($ty:ty, $dtype:expr) => {{
-            let (input_p, _ig) = input_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
-            let (weight_p, _wg) = weight_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
-            let (cos_p, _cg) = cos_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
-            let (sin_p, _sg) = sin_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
-            let mut out = unsafe { dev.alloc::<$ty>(input.elem_count())? };
-            {
-                let (out_p, _og) = out.device_ptr_mut(&stream);
-                let bytes = std::mem::size_of::<$ty>() as u64;
-                let args = NormRopeArgs {
-                    input: (input_p + input_l.start_offset() as u64 * bytes) as *const _,
-                    weight: (weight_p + weight_l.start_offset() as u64 * bytes) as *const _,
-                    cos: (cos_p + cos_l.start_offset() as u64 * bytes) as *const _,
-                    sin: (sin_p + sin_l.start_offset() as u64 * bytes) as *const _,
-                    output: out_p as *mut _,
-                    batch: i32::try_from(batch).unwrap(),
-                    sequence: i32::try_from(sequence).unwrap(),
-                    heads: i32::try_from(heads).unwrap(),
-                    columns: i32::try_from(columns).unwrap(),
-                    half_rot: i32::try_from(half_rot).unwrap(),
-                    strides: std::array::from_fn(|index| {
-                        index
-                            .checked_sub(4 - rank)
-                            .map_or(0, |index| input_l.stride()[index] as i64)
-                    }),
-                    epsilon,
-                };
-                unsafe { launch_rounded_norm_rope(args, $dtype, stream.cu_stream() as *mut _) };
-            }
-            Ok(Some(Tensor::from((
-                Storage::Cuda(CudaStorage::wrap_cuda_slice(out, dev.clone())),
-                input.shape().clone(),
-            ))))
-        }};
-    }
-    match input.dtype() {
-        DType::F32 => launch!(f32, 0),
-        DType::F16 => launch!(half::f16, 1),
-        DType::BF16 => launch!(half::bf16, 2),
-        _ => unreachable!(),
-    }
+        let dev = input.device().as_cuda_device()?;
+        let stream = dev.cuda_stream();
+        let (input_s, input_l) = input.storage_and_layout();
+        let (weight_s, weight_l) = weight.storage_and_layout();
+        let (cos_s, cos_l) = cos.storage_and_layout();
+        let (sin_s, sin_l) = sin.storage_and_layout();
+        let (
+            Storage::Cuda(input_s),
+            Storage::Cuda(weight_s),
+            Storage::Cuda(cos_s),
+            Storage::Cuda(sin_s),
+        ) = (&*input_s, &*weight_s, &*cos_s, &*sin_s)
+        else {
+            unreachable!()
+        };
+        macro_rules! launch {
+            ($ty:ty, $dtype:expr) => {{
+                let (input_p, _ig) = input_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
+                let (weight_p, _wg) = weight_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
+                let (cos_p, _cg) = cos_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
+                let (sin_p, _sg) = sin_s.as_cuda_slice::<$ty>()?.device_ptr(&stream);
+                let mut out = unsafe { dev.alloc::<$ty>(input.elem_count())? };
+                {
+                    let (out_p, _og) = out.device_ptr_mut(&stream);
+                    let bytes = std::mem::size_of::<$ty>() as u64;
+                    let args = NormRopeArgs {
+                        input: (input_p + input_l.start_offset() as u64 * bytes) as *const _,
+                        weight: (weight_p + weight_l.start_offset() as u64 * bytes) as *const _,
+                        cos: (cos_p + cos_l.start_offset() as u64 * bytes) as *const _,
+                        sin: (sin_p + sin_l.start_offset() as u64 * bytes) as *const _,
+                        output: out_p as *mut _,
+                        batch: i32::try_from(batch).unwrap(),
+                        sequence: i32::try_from(sequence).unwrap(),
+                        heads: i32::try_from(heads).unwrap(),
+                        columns: i32::try_from(columns).unwrap(),
+                        half_rot: i32::try_from(half_rot).unwrap(),
+                        strides: std::array::from_fn(|index| {
+                            index
+                                .checked_sub(4 - rank)
+                                .map_or(0, |index| input_l.stride()[index] as i64)
+                        }),
+                        epsilon,
+                    };
+                    unsafe { launch_rounded_norm_rope(args, $dtype, stream.cu_stream() as *mut _) };
+                }
+                Ok(Some(Tensor::from((
+                    Storage::Cuda(CudaStorage::wrap_cuda_slice(out, dev.clone())),
+                    input.shape().clone(),
+                ))))
+            }};
+        }
+        match input.dtype() {
+            DType::F32 => launch!(f32, 0),
+            DType::F16 => launch!(half::f16, 1),
+            DType::BF16 => launch!(half::bf16, 2),
+            _ => unreachable!(),
+        }
     }
 }

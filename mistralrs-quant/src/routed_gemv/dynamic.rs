@@ -12,8 +12,7 @@ use crate::{
     utils::{slice_ptr_mut_on_stream, CudaReadView},
 };
 use candle_core::{
-    cuda::cudarc::driver::PushKernelArg,
-    CudaStorage, DType, Device, Result, Storage, Tensor,
+    cuda::cudarc::driver::PushKernelArg, CudaStorage, DType, Device, Result, Storage, Tensor,
 };
 use mistralrs_kernel_runtime::{
     universal::{Argument, ElementType, LaunchRequest},
@@ -78,12 +77,12 @@ thread_local! {
 }
 
 fn enabled() -> bool {
-    if cfg!(feature = "dkr-static-closure-probe") { return true; }
+    if cfg!(feature = "dkr-static-closure-probe") {
+        return true;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("MISTRALRS_DKR_ROUTED_QUANT")
-            .is_ok_and(|value| value == "1")
-    })
+    *ENABLED
+        .get_or_init(|| std::env::var("MISTRALRS_DKR_ROUTED_QUANT").is_ok_and(|value| value == "1"))
 }
 fn tensor(dtype: ElementType, shape: Vec<usize>, repr: Option<&str>) -> Argument {
     Argument::Tensor {
@@ -107,20 +106,32 @@ fn prepare(key: Key, device: &Device) -> Result<PrevalidatedLaunchPlan> {
     let dt = dtype(key.dtype)?;
     let (weight_dtype, scale_dtype, weight_repr, scale_repr, packed) = match key.codec {
         Codec::Fp8 => (
-            ElementType::Fp8E4m3, ElementType::F32,
-            "fp8_e4m3_blockwise_weight.v1", "fp8_blockwise_f32.v1", false,
+            ElementType::Fp8E4m3,
+            ElementType::F32,
+            "fp8_e4m3_blockwise_weight.v1",
+            "fp8_blockwise_f32.v1",
+            false,
         ),
         Codec::Mxfp8 => (
-            ElementType::Fp8E4m3, ElementType::U8,
-            "mxfp8_e4m3_group32.v1", "mxfp8_e8m0_group32.v1", false,
+            ElementType::Fp8E4m3,
+            ElementType::U8,
+            "mxfp8_e4m3_group32.v1",
+            "mxfp8_e8m0_group32.v1",
+            false,
         ),
         Codec::Mxfp4 => (
-            ElementType::U8, ElementType::U8,
-            "mxfp4_e2m1_group32.v1", "mxfp4_e8m0_group32.v1", true,
+            ElementType::U8,
+            ElementType::U8,
+            "mxfp4_e2m1_group32.v1",
+            "mxfp4_e8m0_group32.v1",
+            true,
         ),
         Codec::Nvfp4 => (
-            ElementType::U8, ElementType::Fp8E4m3,
-            "nvfp4_e2m1_group16.v1", "nvfp4_e4m3_group16.v1", true,
+            ElementType::U8,
+            ElementType::Fp8E4m3,
+            "nvfp4_e2m1_group16.v1",
+            "nvfp4_e4m3_group16.v1",
+            true,
         ),
     };
     let weight_k = if packed { key.k / 2 } else { key.k };
@@ -139,7 +150,8 @@ fn prepare(key: Key, device: &Device) -> Result<PrevalidatedLaunchPlan> {
     ];
     if key.codec == Codec::Nvfp4 {
         arguments.push(tensor(
-            ElementType::F32, vec![key.experts, key.n],
+            ElementType::F32,
+            vec![key.experts, key.n],
             Some("nvfp4_f32_row_global.v1"),
         ));
     }
@@ -153,7 +165,9 @@ fn prepare(key: Key, device: &Device) -> Result<PrevalidatedLaunchPlan> {
             dtype: ElementType::U32,
         }));
     }
-    let assignments = key.tokens.checked_mul(key.topk)
+    let assignments = key
+        .tokens
+        .checked_mul(key.topk)
         .ok_or_else(|| candle_core::Error::msg("DKR routed assignments overflow"))?;
     let grid = match key.stage {
         Stage::Gemv => [
@@ -163,8 +177,7 @@ fn prepare(key: Key, device: &Device) -> Result<PrevalidatedLaunchPlan> {
         ],
         Stage::Gemm => [
             u32::try_from(key.n.div_ceil(GEMM_TILE)).map_err(candle_core::Error::wrap)?,
-            u32::try_from(assignments.div_ceil(GEMM_TILE))
-                .map_err(candle_core::Error::wrap)?,
+            u32::try_from(assignments.div_ceil(GEMM_TILE)).map_err(candle_core::Error::wrap)?,
             1,
         ],
     };
@@ -179,18 +192,18 @@ fn prepare(key: Key, device: &Device) -> Result<PrevalidatedLaunchPlan> {
         grid,
         max_dynamic_shared_mem_bytes: 0,
     };
-    let prepared = catalog()?.prepare_for_device(&mut request, device)
+    let prepared = catalog()?
+        .prepare_for_device(&mut request, device)
         .map_err(|error| candle_core::Error::msg(error.to_string()))?;
     let expected = match key.stage {
         Stage::Gemv => GEMV_BLOCK,
         Stage::Gemm => GEMM_BLOCK,
     };
-    if prepared.manifest.block != expected
-        || prepared.manifest.shared_mem_bytes != 0
-    {
+    if prepared.manifest.block != expected || prepared.manifest.shared_mem_bytes != 0 {
         candle_core::bail!("DKR routed quant: unexpected CUDA launch geometry");
     }
-    prepared.prevalidate_launch(&request, device)
+    prepared
+        .prevalidate_launch(&request, device)
         .map_err(|error| candle_core::Error::msg(error.to_string()))
 }
 
@@ -205,7 +218,7 @@ pub(super) fn try_gather(
     #[cfg(feature = "dkr-static-closure-probe")]
     if x.device().is_cuda() {
         if let RoutedCodec::Afq { bits, group } = weights.codec {
-            return crate::afq::dynamic::routed(x,ids,weights,bits,group).map(Some);
+            return crate::afq::dynamic::routed(x, ids, weights, bits, group).map(Some);
         }
     }
     dispatch(x, ids, weights)
@@ -213,15 +226,16 @@ pub(super) fn try_gather(
 
 // Called by the ignored GPU qualification without altering global env
 // or racing another nextest test.
-fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights)
-    -> Result<Option<Tensor>>
-{
+fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights) -> Result<Option<Tensor>> {
     if !x.device().is_cuda()
         || !matches!(x.dtype(), DType::F16 | DType::BF16 | DType::F32)
-        || !x.is_contiguous() || !ids.is_contiguous()
-        || ids.dtype() != DType::U32 || ids.rank() != 2
+        || !x.is_contiguous()
+        || !ids.is_contiguous()
+        || ids.dtype() != DType::U32
+        || ids.rank() != 2
         || weights.bias.is_some()
-        || !weights.data.is_contiguous() || !weights.scales.is_contiguous()
+        || !weights.data.is_contiguous()
+        || !weights.scales.is_contiguous()
         || !x.device().same_device(ids.device())
         || !x.device().same_device(weights.data.device())
         || !x.device().same_device(weights.scales.device())
@@ -239,65 +253,96 @@ fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights)
         Some(count) => count,
         None => return Ok(None),
     };
-    if tokens == 0 || topk == 0 || n == 0 || k == 0 || experts == 0
-        || tokens != input_tokens || input_k != k
+    if tokens == 0
+        || topk == 0
+        || n == 0
+        || k == 0
+        || experts == 0
+        || tokens != input_tokens
+        || input_k != k
         || !(input_routes == 1 || input_routes == topk)
         || assignments == 0
         || assignments > 65_535usize * GEMM_TILE
         || [tokens, topk, n, k, experts, input_routes]
-            .iter().any(|&v| v > u32::MAX as usize)
+            .iter()
+            .any(|&v| v > u32::MAX as usize)
     {
         return Ok(None);
     }
     let stage = if tokens <= GEMV_MAX_TOKENS {
-        if assignments > 65_535 { return Ok(None); }
+        if assignments > 65_535 {
+            return Ok(None);
+        }
         Stage::Gemv
     } else {
         Stage::Gemm
     };
     let (codec, data_k, scale_rows, scale_cols, by, bx) = match weights.codec {
-        RoutedCodec::Fp8 { block_rows, block_cols } => {
-            if block_rows == 0 || block_cols == 0
+        RoutedCodec::Fp8 {
+            block_rows,
+            block_cols,
+        } => {
+            if block_rows == 0
+                || block_cols == 0
                 || weights.data.dtype() != DType::F8E4M3
                 || weights.scales.dtype() != DType::F32
                 || weights.extra.is_some()
-                || [block_rows, block_cols].iter().any(|&v| v > u32::MAX as usize)
-            { return Ok(None); }
+                || [block_rows, block_cols]
+                    .iter()
+                    .any(|&v| v > u32::MAX as usize)
+            {
+                return Ok(None);
+            }
             (
-                Codec::Fp8, k, n.div_ceil(block_rows), k.div_ceil(block_cols),
-                block_rows, block_cols,
+                Codec::Fp8,
+                k,
+                n.div_ceil(block_rows),
+                k.div_ceil(block_cols),
+                block_rows,
+                block_cols,
             )
-        },
+        }
         RoutedCodec::Mxfp8 => {
-            if k % 32 != 0 || weights.data.dtype() != DType::F8E4M3
+            if k % 32 != 0
+                || weights.data.dtype() != DType::F8E4M3
                 || weights.scales.dtype() != DType::U8
                 || weights.extra.is_some()
-            { return Ok(None); }
+            {
+                return Ok(None);
+            }
             (Codec::Mxfp8, k, n, k / 32, 1, 32)
-        },
+        }
         RoutedCodec::Mxfp4 => {
-            if k % 32 != 0 || weights.data.dtype() != DType::U8
+            if k % 32 != 0
+                || weights.data.dtype() != DType::U8
                 || weights.scales.dtype() != DType::U8
                 || weights.extra.is_some()
-            { return Ok(None); }
+            {
+                return Ok(None);
+            }
             (Codec::Mxfp4, k / 2, n, k / 32, 1, 32)
-        },
+        }
         RoutedCodec::Nvfp4 => {
-            if k % 16 != 0 || weights.data.dtype() != DType::U8
+            if k % 16 != 0
+                || weights.data.dtype() != DType::U8
                 || weights.scales.dtype() != DType::F8E4M3
                 || weights.extra.as_ref().is_none_or(|extra| {
-                    extra.dtype() != DType::F32 || extra.dims() != [experts, n]
+                    extra.dtype() != DType::F32
+                        || extra.dims() != [experts, n]
                         || !extra.is_contiguous()
                         || !x.device().same_device(extra.device())
                 })
-            { return Ok(None); }
+            {
+                return Ok(None);
+            }
             (Codec::Nvfp4, k / 2, n, k / 16, 1, 16)
-        },
+        }
         RoutedCodec::Afq { .. } => return Ok(None),
     };
     if weights.data.dims() != [experts, n, data_k]
         || weights.scales.dims() != [experts, scale_rows, scale_cols]
-        || scale_cols == 0 || scale_cols > u32::MAX as usize
+        || scale_cols == 0
+        || scale_cols > u32::MAX as usize
         || scale_rows > u32::MAX as usize
     {
         return Ok(None);
@@ -306,9 +351,19 @@ fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights)
         return Ok(None);
     };
     let key = Key {
-        codec, stage, dtype: x.dtype(),
-        tokens, topk, input_routes, experts, n, k,
-        scale_rows, scale_cols, block_y: by, block_x: bx,
+        codec,
+        stage,
+        dtype: x.dtype(),
+        tokens,
+        topk,
+        input_routes,
+        experts,
+        n,
+        k,
+        scale_rows,
+        scale_cols,
+        block_y: by,
+        block_x: bx,
     };
     let device = x.device();
     let cuda = device.as_cuda_device()?;
@@ -335,7 +390,9 @@ fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights)
     let sc32 = u32::try_from(scale_cols).map_err(candle_core::Error::wrap)?;
     HOT.with(|plans| {
         plans.borrow_mut().with_plan(
-            key, device, || prepare(key, device),
+            key,
+            device,
+            || prepare(key, device),
             |plan| {
                 macro_rules! launch {
                     ($ty:ty) => {{
@@ -349,24 +406,28 @@ fn dispatch(x: &Tensor, ids: &Tensor, weights: &RoutedWeights)
                                 if codec == Codec::Nvfp4 {
                                     run.arg(&global);
                                 }
-                                run.arg(&indices).arg(&out_ptr)
-                                    .arg(&tokens32).arg(&topk32).arg(&n32).arg(&k32)
-                                    .arg(&experts32).arg(&routes32);
+                                run.arg(&indices)
+                                    .arg(&out_ptr)
+                                    .arg(&tokens32)
+                                    .arg(&topk32)
+                                    .arg(&n32)
+                                    .arg(&k32)
+                                    .arg(&experts32)
+                                    .arg(&routes32);
                                 if codec == Codec::Fp8 {
                                     run.arg(&by32).arg(&bx32).arg(&sc32);
                                 }
                                 run.launch(config)?;
                                 Ok(())
                             })
-                        }.map_err(|err| candle_core::Error::msg(err.to_string()))?;
+                        }
+                        .map_err(|err| candle_core::Error::msg(err.to_string()))?;
                         // SyncOnDrop holds a mutable borrow of output. Release
                         // the stream guard after launch, before transferring
                         // ownership into CudaStorage (as in legacy routed GEMV).
                         drop(output_guard);
                         Ok(Some(Tensor::from((
-                            Storage::Cuda(CudaStorage::wrap_cuda_slice(
-                                output, cuda.clone(),
-                            )),
+                            Storage::Cuda(CudaStorage::wrap_cuda_slice(output, cuda.clone())),
                             (tokens, topk, n),
                         ))))
                     }};
@@ -395,58 +456,70 @@ mod tests {
         let fp8 = float8::F8E4M3::from_f32(1.0);
         let (routed, data, scales, extra) = match codec {
             Codec::Fp8 => (
-                RoutedCodec::Fp8 { block_rows: 2, block_cols: 16 },
-                Tensor::from_vec(
-                    vec![fp8; EXPERTS * N * K], (EXPERTS, N, K), device,
-                )?,
+                RoutedCodec::Fp8 {
+                    block_rows: 2,
+                    block_cols: 16,
+                },
+                Tensor::from_vec(vec![fp8; EXPERTS * N * K], (EXPERTS, N, K), device)?,
                 Tensor::from_vec(
                     vec![0.5f32; EXPERTS * N.div_ceil(2) * K.div_ceil(16)],
-                    (EXPERTS, N.div_ceil(2), K.div_ceil(16)), device,
+                    (EXPERTS, N.div_ceil(2), K.div_ceil(16)),
+                    device,
                 )?,
                 None,
             ),
             Codec::Mxfp8 => (
                 RoutedCodec::Mxfp8,
+                Tensor::from_vec(vec![fp8; EXPERTS * N * K], (EXPERTS, N, K), device)?,
                 Tensor::from_vec(
-                    vec![fp8; EXPERTS * N * K], (EXPERTS, N, K), device,
-                )?,
-                Tensor::from_vec(
-                    vec![127u8; EXPERTS * N * (K/32)],
-                    (EXPERTS, N, K/32), device,
+                    vec![127u8; EXPERTS * N * (K / 32)],
+                    (EXPERTS, N, K / 32),
+                    device,
                 )?,
                 None,
             ),
             Codec::Mxfp4 => (
                 RoutedCodec::Mxfp4,
                 Tensor::from_vec(
-                    vec![0x24u8; EXPERTS * N * (K/2)],
-                    (EXPERTS, N, K/2), device,
+                    vec![0x24u8; EXPERTS * N * (K / 2)],
+                    (EXPERTS, N, K / 2),
+                    device,
                 )?,
                 Tensor::from_vec(
-                    vec![127u8; EXPERTS * N * (K/32)],
-                    (EXPERTS, N, K/32), device,
+                    vec![127u8; EXPERTS * N * (K / 32)],
+                    (EXPERTS, N, K / 32),
+                    device,
                 )?,
                 None,
             ),
             Codec::Nvfp4 => (
                 RoutedCodec::Nvfp4,
                 Tensor::from_vec(
-                    vec![0x24u8; EXPERTS * N * (K/2)],
-                    (EXPERTS, N, K/2), device,
+                    vec![0x24u8; EXPERTS * N * (K / 2)],
+                    (EXPERTS, N, K / 2),
+                    device,
                 )?,
                 Tensor::from_vec(
-                    vec![fp8; EXPERTS * N * (K/16)],
-                    (EXPERTS, N, K/16), device,
+                    vec![fp8; EXPERTS * N * (K / 16)],
+                    (EXPERTS, N, K / 16),
+                    device,
                 )?,
                 Some(Tensor::from_vec(
-                    (0..EXPERTS).flat_map(|e|
-                        (0..N).map(move |_| 0.5 + e as f32 * 0.25)
-                    ).collect(), (EXPERTS, N), device,
+                    (0..EXPERTS)
+                        .flat_map(|e| (0..N).map(move |_| 0.5 + e as f32 * 0.25))
+                        .collect(),
+                    (EXPERTS, N),
+                    device,
                 )?),
             ),
         };
         Ok(RoutedWeights::new(
-            routed, data, scales, extra, None, [EXPERTS, N, K],
+            routed,
+            data,
+            scales,
+            extra,
+            None,
+            [EXPERTS, N, K],
         ))
     }
 
@@ -456,27 +529,26 @@ mod tests {
             for codec in [Codec::Fp8, Codec::Mxfp8, Codec::Mxfp4, Codec::Nvfp4] {
                 let weight = weights(codec, &device)?;
                 let ids: Vec<u32> = (0..tokens * TOPK)
-                    .map(|i| ((i * 2 + 1) % EXPERTS) as u32).collect();
+                    .map(|i| ((i * 2 + 1) % EXPERTS) as u32)
+                    .collect();
                 let input: Vec<f32> = (0..tokens * input_routes * K)
-                    .map(|i| ((i % 7) as f32 - 3.0) * 0.125).collect();
-                let x = Tensor::from_vec(
-                    input.clone(), (tokens, input_routes, K), &device,
-                )?.to_dtype(dtype)?;
-                let ids_tensor = Tensor::from_vec(
-                    ids.clone(), (tokens, TOPK), &device,
-                )?;
-                let result = dispatch(&x, &ids_tensor, &weight)?
-                    .ok_or_else(|| candle_core::Error::msg(
-                        "DKR routed quant projection was not selected"
-                    ))?;
-                let actual = result.to_dtype(DType::F32)?.flatten_all()?
+                    .map(|i| ((i % 7) as f32 - 3.0) * 0.125)
+                    .collect();
+                let x = Tensor::from_vec(input.clone(), (tokens, input_routes, K), &device)?
+                    .to_dtype(dtype)?;
+                let ids_tensor = Tensor::from_vec(ids.clone(), (tokens, TOPK), &device)?;
+                let result = dispatch(&x, &ids_tensor, &weight)?.ok_or_else(|| {
+                    candle_core::Error::msg("DKR routed quant projection was not selected")
+                })?;
+                let actual = result
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
                     .to_vec1::<f32>()?;
                 assert_eq!(result.dims(), [tokens, TOPK, N]);
                 for route in 0..(tokens * TOPK) {
                     let expert = ids[route] as usize;
                     let token = route / TOPK;
-                    let source_route =
-                        if input_routes == 1 { 0 } else { route % TOPK };
+                    let source_route = if input_routes == 1 { 0 } else { route % TOPK };
                     let source_base = (token * input_routes + source_route) * K;
                     for col in 0..N {
                         let mut expected = 0.0f32;
@@ -484,8 +556,13 @@ mod tests {
                             let weight = match codec {
                                 Codec::Fp8 => 0.5,
                                 Codec::Mxfp8 => 1.0,
-                                Codec::Mxfp4 | Codec::Nvfp4 =>
-                                    if k % 2 == 0 { 2.0 } else { 1.0 },
+                                Codec::Mxfp4 | Codec::Nvfp4 => {
+                                    if k % 2 == 0 {
+                                        2.0
+                                    } else {
+                                        1.0
+                                    }
+                                }
                             };
                             expected += input[source_base + k] * weight;
                         }
@@ -528,8 +605,11 @@ mod tests {
         let device = Device::new_cuda(0)?;
         for tokens in [2usize, 17] {
             let ids = Tensor::from_vec(
-                (0..tokens * TOPK).map(|i| (i % EXPERTS) as u32).collect::<Vec<_>>(),
-                (tokens, TOPK), &device,
+                (0..tokens * TOPK)
+                    .map(|i| (i % EXPERTS) as u32)
+                    .collect::<Vec<_>>(),
+                (tokens, TOPK),
+                &device,
             )?;
             for codec in [Codec::Fp8, Codec::Mxfp8, Codec::Mxfp4, Codec::Nvfp4] {
                 for dtype in [DType::F16, DType::BF16, DType::F32] {
@@ -537,16 +617,22 @@ mod tests {
                     let mut w = weights(codec, &device)?;
                     for shared in [false, true] {
                         let rows = if shared { 1 } else { EXPERTS };
-                        let values: Vec<f32> = (0..rows*N).map(|i| (i as f32 - 3.) * 0.25).collect();
-                        let bias = Tensor::from_vec(values.clone(), (rows,N), &device)?.to_dtype(dtype)?;
+                        let values: Vec<f32> =
+                            (0..rows * N).map(|i| (i as f32 - 3.) * 0.25).collect();
+                        let bias = Tensor::from_vec(values.clone(), (rows, N), &device)?
+                            .to_dtype(dtype)?;
                         w.bias = Some(if shared { bias.squeeze(0)? } else { bias });
-                        let result = crate::try_routed_gather(&x,&ids,&w)?
-                            .ok_or_else(|| candle_core::Error::msg("typed routed bias not selected"))?;
-                        let actual = result.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
-                        for route in 0..tokens*TOPK {
+                        let result = crate::try_routed_gather(&x, &ids, &w)?.ok_or_else(|| {
+                            candle_core::Error::msg("typed routed bias not selected")
+                        })?;
+                        let actual = result
+                            .to_dtype(DType::F32)?
+                            .flatten_all()?
+                            .to_vec1::<f32>()?;
+                        for route in 0..tokens * TOPK {
                             let row = if shared { 0 } else { route % EXPERTS };
                             for col in 0..N {
-                                assert_eq!(actual[route*N+col], values[row*N+col]);
+                                assert_eq!(actual[route * N + col], values[row * N + col]);
                             }
                         }
                     }
@@ -563,9 +649,11 @@ mod tests {
         let x = Tensor::zeros((1, 1, K), DType::F32, &device)?;
         let w = RoutedWeights::new(
             RoutedCodec::Afq { bits: 4, group: 32 },
-            Tensor::zeros((1, N, K/2), DType::U8, &device)?,
+            Tensor::zeros((1, N, K / 2), DType::U8, &device)?,
             Tensor::ones((1, N, 1), DType::F32, &device)?,
-            None, None, [1, N, K],
+            None,
+            None,
+            [1, N, K],
         );
         assert!(dispatch(&x, &ids, &w)?.is_none());
         Ok(())

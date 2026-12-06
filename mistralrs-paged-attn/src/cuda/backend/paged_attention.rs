@@ -127,23 +127,40 @@ impl PagedAttention {
         )?;
         #[cfg(feature = "dkr-paged-options")]
         if let Some(result) = super::paged_options_dynamic::try_decode(
-            q, q_l, &self.key_cache, &self.value_cache, &self.block_tables, &self.context_lens,
-            self.softmax_scale, self.softcapping, self.max_context_len,
+            q,
+            q_l,
+            &self.key_cache,
+            &self.value_cache,
+            &self.block_tables,
+            &self.context_lens,
+            self.softmax_scale,
+            self.softcapping,
+            self.max_context_len,
             self.k_scale.as_ref().zip(self.v_scale.as_ref()),
-            self.alibi_slopes.as_ref(), self.sinks.as_ref(), self.sliding_window,
-        )? { return Ok(result); }
+            self.alibi_slopes.as_ref(),
+            self.sinks.as_ref(),
+            self.sliding_window,
+        )? {
+            return Ok(result);
+        }
         // Explicitly scaled E4M3 K/V route. Both scale tensors are required
         // by this fixed ABI; unscaled/complex requests keep the static FFI.
         #[cfg(feature = "dkr-paged-fp8")]
-        if let (Some(k_scale), Some(v_scale)) =
-            (self.k_scale.as_ref(), self.v_scale.as_ref())
-        {
+        if let (Some(k_scale), Some(v_scale)) = (self.k_scale.as_ref(), self.v_scale.as_ref()) {
             if let Some(result) = super::paged_fp8_dynamic::try_decode(
-                q, q_l, &self.key_cache, &self.value_cache,
-                &self.block_tables, &self.context_lens,
-                k_scale, v_scale,
-                self.softmax_scale, self.softcapping, self.max_context_len,
-                self.alibi_slopes.is_some() || self.sinks.is_some()
+                q,
+                q_l,
+                &self.key_cache,
+                &self.value_cache,
+                &self.block_tables,
+                &self.context_lens,
+                k_scale,
+                v_scale,
+                self.softmax_scale,
+                self.softcapping,
+                self.max_context_len,
+                self.alibi_slopes.is_some()
+                    || self.sinks.is_some()
                     || self.sliding_window.is_some(),
             )? {
                 return Ok(result);
@@ -153,12 +170,20 @@ impl PagedAttention {
         // or FP8 KV quantization. All other cases retain v1/v2 FFI.
         #[cfg(feature = "dkr-paged-decode")]
         if let Some(result) = super::paged_decode_dynamic::try_decode(
-            q, q_l, &self.key_cache, &self.value_cache,
-            &self.block_tables, &self.context_lens,
-            self.softmax_scale, self.softcapping, self.max_context_len,
-            self.alibi_slopes.is_some() || self.sinks.is_some()
+            q,
+            q_l,
+            &self.key_cache,
+            &self.value_cache,
+            &self.block_tables,
+            &self.context_lens,
+            self.softmax_scale,
+            self.softcapping,
+            self.max_context_len,
+            self.alibi_slopes.is_some()
+                || self.sinks.is_some()
                 || self.sliding_window.is_some()
-                || self.k_scale.is_some() || self.v_scale.is_some(),
+                || self.k_scale.is_some()
+                || self.v_scale.is_some(),
         )? {
             return Ok(result);
         }
@@ -167,10 +192,18 @@ impl PagedAttention {
         #[cfg(all(feature = "dkr-kv-fp8-io", feature = "dkr-paged-v2"))]
         if let (Some(ks), Some(vs)) = (self.k_scale.as_ref(), self.v_scale.as_ref()) {
             if let Some(result) = super::paged_v2_dynamic::try_decode(
-                q, q_l, &self.key_cache, &self.value_cache,
-                &self.block_tables, &self.context_lens,
-                self.softmax_scale, self.softcapping, self.max_context_len,
-                self.alibi_slopes.is_some() || self.sinks.is_some() || self.sliding_window.is_some(),
+                q,
+                q_l,
+                &self.key_cache,
+                &self.value_cache,
+                &self.block_tables,
+                &self.context_lens,
+                self.softmax_scale,
+                self.softcapping,
+                self.max_context_len,
+                self.alibi_slopes.is_some()
+                    || self.sinks.is_some()
+                    || self.sliding_window.is_some(),
                 Some((ks, vs)),
             )? {
                 return Ok(result);
@@ -182,12 +215,20 @@ impl PagedAttention {
         // All unqualified layouts retain the static v1/v2 implementation.
         #[cfg(feature = "dkr-paged-v2")]
         if let Some(result) = super::paged_v2_dynamic::try_decode(
-            q, q_l, &self.key_cache, &self.value_cache,
-            &self.block_tables, &self.context_lens,
-            self.softmax_scale, self.softcapping, self.max_context_len,
-            self.alibi_slopes.is_some() || self.sinks.is_some()
+            q,
+            q_l,
+            &self.key_cache,
+            &self.value_cache,
+            &self.block_tables,
+            &self.context_lens,
+            self.softmax_scale,
+            self.softcapping,
+            self.max_context_len,
+            self.alibi_slopes.is_some()
+                || self.sinks.is_some()
                 || self.sliding_window.is_some()
-                || self.k_scale.is_some() || self.v_scale.is_some(),
+                || self.k_scale.is_some()
+                || self.v_scale.is_some(),
             None,
         )? {
             return Ok(result);
@@ -195,7 +236,9 @@ impl PagedAttention {
 
         #[cfg(feature = "dkr-paged-catalog-only")]
         {
-            candle_core::bail!("DKR_PAGED_CATALOG_ONLY: paged_attention signature not admitted by typed catalogue");
+            candle_core::bail!(
+                "DKR_PAGED_CATALOG_ONLY: paged_attention signature not admitted by typed catalogue"
+            );
         }
         #[cfg(not(feature = "dkr-paged-catalog-only"))]
         {
@@ -345,7 +388,9 @@ impl PagedAttention {
                 || head_size == 256
                 || head_size == 512)
             {
-                candle_core::bail!("`head_size` must be one of 64, 80, 96, 112, 128, 192, 256 or 512");
+                candle_core::bail!(
+                    "`head_size` must be one of 64, 80, 96, 112, 128, 192, 256 or 512"
+                );
             }
 
             let (num_seqs_bt, max_num_blocks_per_seq) = bt_l.shape().dims2()?;
@@ -443,7 +488,8 @@ impl PagedAttention {
                     )
                 }
             } else {
-                let tmp_out_shape = Shape::from((num_seqs, num_heads, max_num_partitions, head_size));
+                let tmp_out_shape =
+                    Shape::from((num_seqs, num_heads, max_num_partitions, head_size));
                 let exp_sums_shape = Shape::from((num_seqs, num_heads, max_num_partitions));
                 let tmp_out_bytes = tmp_out_shape.elem_count() * std::mem::size_of::<T>();
                 let exp_sums_bytes = exp_sums_shape.elem_count() * std::mem::size_of::<f32>();
@@ -502,7 +548,6 @@ impl PagedAttention {
             let out = CudaStorage::wrap_cuda_slice(out, dev.clone());
             Ok((out, out_shape))
         }
-
     }
 }
 
@@ -647,14 +692,26 @@ fn update_cache<
     #[cfg(feature = "dkr-kv-fp8-io")]
     if let (Some(ks), Some(vs)) = (k_scale, v_scale) {
         if super::kv_fp8_write_dynamic::try_reshape(
-            key, value, key_cache, value_cache, slot_mapping, ks, vs,
+            key,
+            value,
+            key_cache,
+            value_cache,
+            slot_mapping,
+            ks,
+            vs,
         )? {
             return Ok(());
         }
     }
     #[cfg(feature = "dkr-kv-fp8-io")]
     if super::kv_strided_store_dynamic::try_reshape(
-        key, value, key_cache, value_cache, slot_mapping, k_scale, v_scale,
+        key,
+        value,
+        key_cache,
+        value_cache,
+        slot_mapping,
+        k_scale,
+        v_scale,
     )? {
         return Ok(());
     }
@@ -662,15 +719,22 @@ fn update_cache<
     // layouts and unsupported dtypes retain the original FFI kernel.
     #[cfg(feature = "dkr-kv-cache-ops")]
     if super::kv_cache_ops_dynamic::try_reshape(
-        key, value, key_cache, value_cache, slot_mapping, k_scale, v_scale,
+        key,
+        value,
+        key_cache,
+        value_cache,
+        slot_mapping,
+        k_scale,
+        v_scale,
     )? {
         return Ok(());
     }
 
-
     #[cfg(feature = "dkr-paged-catalog-only")]
     {
-        candle_core::bail!("DKR_PAGED_CATALOG_ONLY: reshape_and_cache signature not admitted by typed catalogue");
+        candle_core::bail!(
+            "DKR_PAGED_CATALOG_ONLY: reshape_and_cache signature not admitted by typed catalogue"
+        );
     }
     #[cfg(not(feature = "dkr-paged-catalog-only"))]
     {
@@ -847,7 +911,6 @@ fn update_cache<
         }
         Ok(())
     }
-
 }
 
 /// Insert key and values at the provided slot mapping inside the key value paged cache

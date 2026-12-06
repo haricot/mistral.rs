@@ -284,8 +284,8 @@ fn fused_glu_launcher(input_ty: DType, dtype: GgmlDType) -> Option<FusedGluLaunc
 }
 
 #[cfg(feature = "dkr-static-closure-probe")]
-pub fn supports_fused_glu(input_ty:DType,dtype:GgmlDType)->bool{
-    supports(dtype)&&matches!(input_ty,DType::F16|DType::BF16|DType::F32)
+pub fn supports_fused_glu(input_ty: DType, dtype: GgmlDType) -> bool {
+    supports(dtype) && matches!(input_ty, DType::F16 | DType::BF16 | DType::F32)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn supports_fused_glu(input_ty: DType, dtype: GgmlDType) -> bool {
@@ -410,9 +410,13 @@ pub(crate) use dynamic::gated_mix as typed_gated_mix;
 #[cfg(feature = "dkr-static-closure-probe")]
 pub(crate) use dynamic::indexed as typed_indexed;
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) use dynamic::{fused_moe_decode as typed_fused_moe_decode,fused_moe_decode_raw as typed_fused_moe_decode_raw};
+pub(crate) use dynamic::{
+    encode_rows as typed_encode_rows, lora_projection as typed_lora_projection,
+};
 #[cfg(feature = "dkr-static-closure-probe")]
-pub(crate) use dynamic::{encode_rows as typed_encode_rows,lora_projection as typed_lora_projection};
+pub(crate) use dynamic::{
+    fused_moe_decode as typed_fused_moe_decode, fused_moe_decode_raw as typed_fused_moe_decode_raw,
+};
 
 #[cfg(feature = "dkr-static-closure-probe")]
 pub fn plain(w: &QTensor, xs: &Tensor) -> Result<Tensor> {
@@ -614,7 +618,7 @@ pub fn plain(w: &QTensor, xs: &Tensor) -> Result<Tensor> {
 
 #[cfg(feature = "dkr-static-closure-probe")]
 pub(crate) fn shared_lhs(weights: &[&QTensor], xs: &Tensor) -> Result<Vec<Tensor>> {
-    dynamic::shared_lhs(weights,xs)
+    dynamic::shared_lhs(weights, xs)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub(crate) fn shared_lhs(weights: &[&QTensor], xs: &Tensor) -> Result<Vec<Tensor>> {
@@ -777,92 +781,94 @@ pub(crate) fn try_dense_pair(
         && row_bytes >= DENSE_PAIR_PREFETCH_BYTES_PER_THREAD * DENSE_PAIR_THREADS
         && quant_rows >= dense_pair_prefetch_rows(dev);
     #[cfg(feature = "dkr-static-closure-probe")]
-    {return dynamic::mixed_pair(quant_weight,dense_weight,xs,prefetch).map(Some);}
+    {
+        return dynamic::mixed_pair(quant_weight, dense_weight, xs, prefetch).map(Some);
+    }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     {
-    let xs = xs.contiguous()?;
-    let stream = dev.cuda_stream();
-    let stream_ptr = stream.cu_stream() as *mut std::ffi::c_void;
-    let (input_storage, input_layout) = xs.storage_and_layout();
-    let (dense_storage, dense_layout) = dense_weight.storage_and_layout();
-    let (Storage::Cuda(input_storage), Storage::Cuda(dense_storage)) =
-        (&*input_storage, &*dense_storage)
-    else {
-        unreachable!()
-    };
-    let padded_columns = pad(columns, q8_1::ROW_PADDING);
-    let mut workspace = workspace_ensure(
-        dev,
-        padded_columns / q8_1::BLOCK_ELEMENTS * q8_1::BLOCK_BYTES,
-        &stream,
-    )?;
-    let (scratch, _scratch_guard) = workspace.ptr_mut();
-    let (quant, _quant_guard) = quant_weight.device_ptr_with_guard(&stream)?;
-    macro_rules! launch {
-        ($type:ty, $dtype:expr, $quantize:ident) => {{
-            let (input, _input_guard) = slice_ptr_on_stream(
-                input_storage.as_cuda_slice::<$type>()?,
-                input_layout.start_offset(),
-                &stream,
-            );
-            let (dense, _dense_guard) = slice_ptr_on_stream(
-                dense_storage.as_cuda_slice::<$type>()?,
-                dense_layout.start_offset(),
-                &stream,
-            );
-            let mut quant_output = unsafe { dev.alloc::<$type>(quant_rows)? };
-            let mut dense_output = unsafe { dev.alloc::<$type>(dense_rows)? };
-            {
-                let (quant_out, _quant_out_guard) =
-                    slice_ptr_mut_on_stream(&mut quant_output, 0, &stream);
-                let (dense_out, _dense_out_guard) =
-                    slice_ptr_mut_on_stream(&mut dense_output, 0, &stream);
-                unsafe {
-                    ffi::$quantize(
-                        input as *const _,
-                        scratch as *mut _,
-                        columns as i32,
-                        padded_columns as i32,
-                        1,
-                        stream_ptr,
-                    );
-                    ffi::launch_mmvq_gguf_dense_pair(
-                        ffi::MixedMmvqArgs {
-                            quant_weight: quant as *const _,
-                            quant_input: scratch as *const _,
-                            dense_weight: dense as *const _,
-                            input: input as *const _,
-                            quant_output: quant_out as *mut _,
-                            dense_output: dense_out as *mut _,
-                            columns: columns as i32,
-                            quant_rows: quant_rows as i32,
-                            dense_rows: dense_rows as i32,
-                            prefetch: i32::from(prefetch),
-                        },
-                        super::ggml_dtype_to_uqff_code(format) as i32,
-                        $dtype,
-                        stream_ptr,
-                    );
+        let xs = xs.contiguous()?;
+        let stream = dev.cuda_stream();
+        let stream_ptr = stream.cu_stream() as *mut std::ffi::c_void;
+        let (input_storage, input_layout) = xs.storage_and_layout();
+        let (dense_storage, dense_layout) = dense_weight.storage_and_layout();
+        let (Storage::Cuda(input_storage), Storage::Cuda(dense_storage)) =
+            (&*input_storage, &*dense_storage)
+        else {
+            unreachable!()
+        };
+        let padded_columns = pad(columns, q8_1::ROW_PADDING);
+        let mut workspace = workspace_ensure(
+            dev,
+            padded_columns / q8_1::BLOCK_ELEMENTS * q8_1::BLOCK_BYTES,
+            &stream,
+        )?;
+        let (scratch, _scratch_guard) = workspace.ptr_mut();
+        let (quant, _quant_guard) = quant_weight.device_ptr_with_guard(&stream)?;
+        macro_rules! launch {
+            ($type:ty, $dtype:expr, $quantize:ident) => {{
+                let (input, _input_guard) = slice_ptr_on_stream(
+                    input_storage.as_cuda_slice::<$type>()?,
+                    input_layout.start_offset(),
+                    &stream,
+                );
+                let (dense, _dense_guard) = slice_ptr_on_stream(
+                    dense_storage.as_cuda_slice::<$type>()?,
+                    dense_layout.start_offset(),
+                    &stream,
+                );
+                let mut quant_output = unsafe { dev.alloc::<$type>(quant_rows)? };
+                let mut dense_output = unsafe { dev.alloc::<$type>(dense_rows)? };
+                {
+                    let (quant_out, _quant_out_guard) =
+                        slice_ptr_mut_on_stream(&mut quant_output, 0, &stream);
+                    let (dense_out, _dense_out_guard) =
+                        slice_ptr_mut_on_stream(&mut dense_output, 0, &stream);
+                    unsafe {
+                        ffi::$quantize(
+                            input as *const _,
+                            scratch as *mut _,
+                            columns as i32,
+                            padded_columns as i32,
+                            1,
+                            stream_ptr,
+                        );
+                        ffi::launch_mmvq_gguf_dense_pair(
+                            ffi::MixedMmvqArgs {
+                                quant_weight: quant as *const _,
+                                quant_input: scratch as *const _,
+                                dense_weight: dense as *const _,
+                                input: input as *const _,
+                                quant_output: quant_out as *mut _,
+                                dense_output: dense_out as *mut _,
+                                columns: columns as i32,
+                                quant_rows: quant_rows as i32,
+                                dense_rows: dense_rows as i32,
+                                prefetch: i32::from(prefetch),
+                            },
+                            super::ggml_dtype_to_uqff_code(format) as i32,
+                            $dtype,
+                            stream_ptr,
+                        );
+                    }
                 }
-            }
-            Ok(Some((
-                Tensor::from((
-                    Storage::Cuda(CudaStorage::wrap_cuda_slice(quant_output, dev.clone())),
-                    output_shape(&xs, quant_rows),
-                )),
-                Tensor::from((
-                    Storage::Cuda(CudaStorage::wrap_cuda_slice(dense_output, dev.clone())),
-                    output_shape(&xs, dense_rows),
-                )),
-            )))
-        }};
-    }
-    match xs.dtype() {
-        DType::F16 => launch!(half::f16, 0, launch_mmvq_gguf_quantize_q8_1_f16),
-        DType::BF16 => launch!(half::bf16, 1, launch_mmvq_gguf_quantize_q8_1_bf16),
-        DType::F32 => launch!(f32, 2, launch_mmvq_gguf_quantize_q8_1_f32),
-        _ => Ok(None),
-    }
+                Ok(Some((
+                    Tensor::from((
+                        Storage::Cuda(CudaStorage::wrap_cuda_slice(quant_output, dev.clone())),
+                        output_shape(&xs, quant_rows),
+                    )),
+                    Tensor::from((
+                        Storage::Cuda(CudaStorage::wrap_cuda_slice(dense_output, dev.clone())),
+                        output_shape(&xs, dense_rows),
+                    )),
+                )))
+            }};
+        }
+        match xs.dtype() {
+            DType::F16 => launch!(half::f16, 0, launch_mmvq_gguf_quantize_q8_1_f16),
+            DType::BF16 => launch!(half::bf16, 1, launch_mmvq_gguf_quantize_q8_1_bf16),
+            DType::F32 => launch!(f32, 2, launch_mmvq_gguf_quantize_q8_1_f32),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -873,12 +879,18 @@ pub fn fused_glu(
     xs: &Tensor,
     activation: GluActivationType,
 ) -> Result<Tensor> {
-    if gate_w.shape()!=up_w.shape(){candle_core::bail!("DKR GLU shape mismatch");}
-    if gate_w.dtype()==up_w.dtype(){
-        return Ok(dynamic::fused(gate_w,up_w,None,xs,Some(activation as i32))?.pop().unwrap());
+    if gate_w.shape() != up_w.shape() {
+        candle_core::bail!("DKR GLU shape mismatch");
     }
-    let mut o=shared_lhs(&[gate_w,up_w],xs)?.into_iter();
-    super::group::typed_glu(&o.next().unwrap(),&o.next().unwrap(),activation)
+    if gate_w.dtype() == up_w.dtype() {
+        return Ok(
+            dynamic::fused(gate_w, up_w, None, xs, Some(activation as i32))?
+                .pop()
+                .unwrap(),
+        );
+    }
+    let mut o = shared_lhs(&[gate_w, up_w], xs)?.into_iter();
+    super::group::typed_glu(&o.next().unwrap(), &o.next().unwrap(), activation)
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn fused_glu(
@@ -1092,11 +1104,19 @@ pub fn fused_glu(
 /// kernel. The result tensors match the unfused `plain` outputs for each
 /// projection and preserve the input dtype.
 #[cfg(feature = "dkr-static-closure-probe")]
-pub fn fused_qkv(q_w:&QTensor,k_w:&QTensor,v_w:&QTensor,xs:&Tensor)->Result<(Tensor,Tensor,Tensor)>{
-    let mut o=if q_w.dtype()==k_w.dtype() && q_w.dtype()==v_w.dtype(){
-        dynamic::fused(q_w,k_w,Some(v_w),xs,None)?
-    }else{shared_lhs(&[q_w,k_w,v_w],xs)?}.into_iter();
-    Ok((o.next().unwrap(),o.next().unwrap(),o.next().unwrap()))
+pub fn fused_qkv(
+    q_w: &QTensor,
+    k_w: &QTensor,
+    v_w: &QTensor,
+    xs: &Tensor,
+) -> Result<(Tensor, Tensor, Tensor)> {
+    let mut o = if q_w.dtype() == k_w.dtype() && q_w.dtype() == v_w.dtype() {
+        dynamic::fused(q_w, k_w, Some(v_w), xs, None)?
+    } else {
+        shared_lhs(&[q_w, k_w, v_w], xs)?
+    }
+    .into_iter();
+    Ok((o.next().unwrap(), o.next().unwrap(), o.next().unwrap()))
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn fused_qkv(
@@ -1109,10 +1129,14 @@ pub fn fused_qkv(
 }
 
 #[cfg(feature = "dkr-static-closure-probe")]
-pub fn fused_pair(left:&QTensor,right:&QTensor,xs:&Tensor)->Result<(Tensor,Tensor)>{
-    let mut o=if left.dtype()==right.dtype(){dynamic::fused(left,right,None,xs,None)?}
-        else{shared_lhs(&[left,right],xs)?}.into_iter();
-    Ok((o.next().unwrap(),o.next().unwrap()))
+pub fn fused_pair(left: &QTensor, right: &QTensor, xs: &Tensor) -> Result<(Tensor, Tensor)> {
+    let mut o = if left.dtype() == right.dtype() {
+        dynamic::fused(left, right, None, xs, None)?
+    } else {
+        shared_lhs(&[left, right], xs)?
+    }
+    .into_iter();
+    Ok((o.next().unwrap(), o.next().unwrap()))
 }
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 pub fn fused_pair(left: &QTensor, right: &QTensor, xs: &Tensor) -> Result<(Tensor, Tensor)> {

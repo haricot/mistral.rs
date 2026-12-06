@@ -1,16 +1,14 @@
 use crate::digest;
-use dkr_kernel_registry::{Registry, RegistryKey};
 use anyhow::{bail, ensure, Context, Result};
+use dkr_kernel_registry::{Registry, RegistryKey};
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "cuda", test))]
+use std::sync::{Mutex, Weak};
 use std::{
     collections::BTreeMap,
     ops::Deref,
     path::{Component, Path, PathBuf},
     sync::Arc,
-};
-#[cfg(any(feature = "cuda", test))]
-use std::{
-    sync::{Mutex, Weak},
 };
 
 pub const TYPED_ABI: &str = "dkr.typed.v1";
@@ -52,13 +50,15 @@ impl<T: ?Sized + 'static> Deref for SharedImage<T> {
     type Target = T;
     fn deref(&self) -> &T {
         match self {
-            Self::Embedded(bytes) => *bytes,
+            Self::Embedded(bytes) => bytes,
             Self::External(bytes) => bytes.as_ref(),
         }
     }
 }
 impl<T: ?Sized + 'static> AsRef<T> for SharedImage<T> {
-    fn as_ref(&self) -> &T { self.deref() }
+    fn as_ref(&self) -> &T {
+        self.deref()
+    }
 }
 
 #[derive(Default)]
@@ -70,9 +70,15 @@ struct ImageCache {
 fn bounded_read(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let metadata = std::fs::metadata(path)?;
-    ensure!(metadata.is_file() && metadata.len() <= limit, "{label} budget exceeded");
+    ensure!(
+        metadata.is_file() && metadata.len() <= limit,
+        "{label} budget exceeded"
+    );
     let file = std::fs::File::open(path)?;
-    ensure!(file.metadata()?.is_file() && file.metadata()?.len() <= limit, "{label} budget exceeded");
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() <= limit,
+        "{label} budget exceeded"
+    );
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit, "{label} budget exceeded");
@@ -420,15 +426,25 @@ fn parse_profiles(bytes: &[u8]) -> Result<Vec<(KernelManifest, String)>> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     let profiles = if value.get("schema").and_then(|v| v.as_str()) == Some(SHARD_SCHEMA) {
         let shard: KernelShard = serde_json::from_slice(bytes)?;
-        ensure!(shard.schema == SHARD_SCHEMA && !shard.profiles.is_empty()
-            && shard.profiles.len() <= MAX_PROFILES_PER_SHARD,
-            "kernel shard profile count exceeded or empty");
-        shard.profiles.into_iter().map(|manifest| {
-            let hash = digest(&serde_json::to_vec(&manifest)?);
-            Ok((manifest, hash))
-        }).collect::<Result<Vec<_>>>()?
+        ensure!(
+            shard.schema == SHARD_SCHEMA
+                && !shard.profiles.is_empty()
+                && shard.profiles.len() <= MAX_PROFILES_PER_SHARD,
+            "kernel shard profile count exceeded or empty"
+        );
+        shard
+            .profiles
+            .into_iter()
+            .map(|manifest| {
+                let hash = digest(&serde_json::to_vec(&manifest)?);
+                Ok((manifest, hash))
+            })
+            .collect::<Result<Vec<_>>>()?
     } else {
-        vec![(serde_json::from_slice::<KernelManifest>(bytes)?, digest(bytes))]
+        vec![(
+            serde_json::from_slice::<KernelManifest>(bytes)?,
+            digest(bytes),
+        )]
     };
     Ok(profiles)
 }
@@ -440,11 +456,20 @@ impl VerifiedKernel {
         let bytes = bounded_read(&path, MAX_MANIFEST_BYTES, "manifest")?;
         let mut cache = ImageCache::default();
         let mut ids = std::collections::BTreeSet::new();
-        parse_profiles(&bytes)?.into_iter().map(|(manifest, hash)| {
-            ensure!(ids.insert((manifest.operation.clone(), manifest.implementation_id.clone(), manifest.target_cc)),
-                "duplicate operation/implementation/architecture identity");
-            Self::read_profile(&path, manifest, hash, &mut cache)
-        }).collect()
+        parse_profiles(&bytes)?
+            .into_iter()
+            .map(|(manifest, hash)| {
+                ensure!(
+                    ids.insert((
+                        manifest.operation.clone(),
+                        manifest.implementation_id.clone(),
+                        manifest.target_cc
+                    )),
+                    "duplicate operation/implementation/architecture identity"
+                );
+                Self::read_profile(&path, manifest, hash, &mut cache)
+            })
+            .collect()
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -454,21 +479,34 @@ impl VerifiedKernel {
         Self::read_profile(&path, manifest, digest(&bytes), &mut ImageCache::default())
     }
 
-    fn read_profile(path: &Path, manifest: KernelManifest, manifest_sha256: String,
-                    cache: &mut ImageCache) -> Result<Self> {
+    fn read_profile(
+        path: &Path,
+        manifest: KernelManifest,
+        manifest_sha256: String,
+        cache: &mut ImageCache,
+    ) -> Result<Self> {
         manifest.validate()?;
         let root = path.parent().context("manifest directory missing")?;
         let artifact_path = root.join(&manifest.artifact).canonicalize()?;
-        ensure!(artifact_path.starts_with(root), "kernel artifact escapes package directory");
+        ensure!(
+            artifact_path.starts_with(root),
+            "kernel artifact escapes package directory"
+        );
         if !cache.ptx.contains_key(&artifact_path) {
             let bytes = bounded_read(&artifact_path, MAX_KERNEL_BYTES, "kernel artifact")?;
             let hash = digest(&bytes);
-            ensure!(hash.eq_ignore_ascii_case(&manifest.sha256), "kernel artifact digest mismatch");
+            ensure!(
+                hash.eq_ignore_ascii_case(&manifest.sha256),
+                "kernel artifact digest mismatch"
+            );
             let ptx = SharedImage::External(Arc::<str>::from(String::from_utf8(bytes)?));
             cache.ptx.insert(artifact_path.clone(), (hash, ptx));
         }
         let (hash, ptx) = &cache.ptx[&artifact_path];
-        ensure!(hash.eq_ignore_ascii_case(&manifest.sha256), "kernel artifact digest mismatch");
+        ensure!(
+            hash.eq_ignore_ascii_case(&manifest.sha256),
+            "kernel artifact digest mismatch"
+        );
         let ptx = ptx.clone();
         let tokens: Vec<_> = ptx.split_whitespace().collect();
         ensure!(
@@ -500,15 +538,22 @@ impl VerifiedKernel {
             if !cache.cubin.contains_key(&path) {
                 let bytes = bounded_read(&path, MAX_KERNEL_BYTES, "CUBIN artifact")?;
                 let hash = digest(&bytes);
-                ensure!(hash.eq_ignore_ascii_case(manifest.cubin_sha256.as_deref().unwrap_or("")),
-                    "CUBIN digest mismatch");
+                ensure!(
+                    hash.eq_ignore_ascii_case(manifest.cubin_sha256.as_deref().unwrap_or("")),
+                    "CUBIN digest mismatch"
+                );
                 let image = SharedImage::External(Arc::<[u8]>::from(bytes));
                 cache.cubin.insert(path.clone(), (hash, image));
             }
             let (hash, image) = &cache.cubin[&path];
-            ensure!(hash.eq_ignore_ascii_case(manifest.cubin_sha256.as_deref().unwrap_or("")),
-                "CUBIN digest mismatch");
-            ensure!(cubin_elf_header(image, manifest.target_cc), "invalid CUBIN ELF header or target SM");
+            ensure!(
+                hash.eq_ignore_ascii_case(manifest.cubin_sha256.as_deref().unwrap_or("")),
+                "CUBIN digest mismatch"
+            );
+            ensure!(
+                cubin_elf_header(image, manifest.target_cc),
+                "invalid CUBIN ELF header or target SM"
+            );
             Some(image.clone())
         } else {
             None
@@ -538,12 +583,22 @@ pub struct KernelCatalog {
 
 impl KernelCatalog {
     pub fn from_build_verified(modules: Vec<VerifiedKernel>) -> Result<Self> {
-        ensure!(modules.len() <= MAX_CATALOG_PROFILES, "logical kernel profile count exceeded");
+        ensure!(
+            modules.len() <= MAX_CATALOG_PROFILES,
+            "logical kernel profile count exceeded"
+        );
         let mut result = Self::default();
         for module in modules {
-            let key = RegistryKey::new(TYPED_ABI, &module.manifest.operation,
-                &module.manifest.implementation_id, module.manifest.target_cc);
-            result.modules.insert(key, Arc::new(module)).map_err(anyhow::Error::msg)?;
+            let key = RegistryKey::new(
+                TYPED_ABI,
+                &module.manifest.operation,
+                &module.manifest.implementation_id,
+                module.manifest.target_cc,
+            );
+            result
+                .modules
+                .insert(key, Arc::new(module))
+                .map_err(anyhow::Error::msg)?;
         }
         Ok(result)
     }
@@ -554,7 +609,8 @@ impl KernelCatalog {
 
     #[cfg(any(feature = "cuda", test))]
     pub(crate) fn discover_shared(root: &Path) -> Result<Arc<Self>> {
-        static CATALOGS: Mutex<BTreeMap<PathBuf, Weak<KernelCatalog>>> = Mutex::new(BTreeMap::new());
+        static CATALOGS: Mutex<BTreeMap<PathBuf, Weak<KernelCatalog>>> =
+            Mutex::new(BTreeMap::new());
         let root = root.canonicalize()?;
         let mut catalogs = CATALOGS
             .lock()
@@ -601,26 +657,43 @@ impl KernelCatalog {
         );
         let catalog = Self::load(&paths)?;
         if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-            eprintln!("MISTRAL_DKR_CATALOG_VALIDATED manifests={} profiles={}", paths.len(), catalog.len());
+            eprintln!(
+                "MISTRAL_DKR_CATALOG_VALIDATED manifests={} profiles={}",
+                paths.len(),
+                catalog.len()
+            );
         }
         Ok(catalog)
     }
 
     pub fn load(paths: &[PathBuf]) -> Result<Self> {
-        ensure!(paths.len() <= MAX_DISCOVERED_PACKAGES, "kernel package count exceeded");
+        ensure!(
+            paths.len() <= MAX_DISCOVERED_PACKAGES,
+            "kernel package count exceeded"
+        );
         let mut result = Self::default();
         let mut cache = ImageCache::default();
         for path in paths {
             let path = path.canonicalize()?;
             let bytes = bounded_read(&path, MAX_MANIFEST_BYTES, "manifest")?;
             let profiles = parse_profiles(&bytes)?;
-            ensure!(profiles.len() <= MAX_CATALOG_PROFILES - result.len(),
-                "logical kernel profile count exceeded");
+            ensure!(
+                profiles.len() <= MAX_CATALOG_PROFILES - result.len(),
+                "logical kernel profile count exceeded"
+            );
             for (manifest, hash) in profiles {
-                let module = Arc::new(VerifiedKernel::read_profile(&path, manifest, hash, &mut cache)?);
-                let key = RegistryKey::new(TYPED_ABI, &module.manifest.operation,
-                    &module.manifest.implementation_id, module.manifest.target_cc);
-                result.modules.insert(key, module).map_err(|e| anyhow::anyhow!("duplicate operation/implementation/architecture identity: {e}"))?;
+                let module = Arc::new(VerifiedKernel::read_profile(
+                    &path, manifest, hash, &mut cache,
+                )?);
+                let key = RegistryKey::new(
+                    TYPED_ABI,
+                    &module.manifest.operation,
+                    &module.manifest.implementation_id,
+                    module.manifest.target_cc,
+                );
+                result.modules.insert(key, module).map_err(|e| {
+                    anyhow::anyhow!("duplicate operation/implementation/architecture identity: {e}")
+                })?;
             }
         }
         Ok(result)
@@ -643,9 +716,23 @@ impl KernelCatalog {
         request: &LaunchRequest,
         implementation_id: Option<&str>,
     ) -> Result<&Arc<VerifiedKernel>> {
-        let result=self.modules.select(TYPED_ABI, &request.operation, implementation_id, request.cc,
-            |module| module.manifest.admit(request).is_ok());
-        if result.is_err(){dkr_kernel_registry::telemetry::handle(TYPED_ABI,&request.operation,"selection","",request.cc).record(dkr_kernel_registry::telemetry::Event::Rejected);}
+        let result = self.modules.select(
+            TYPED_ABI,
+            &request.operation,
+            implementation_id,
+            request.cc,
+            |module| module.manifest.admit(request).is_ok(),
+        );
+        if result.is_err() {
+            dkr_kernel_registry::telemetry::handle(
+                TYPED_ABI,
+                &request.operation,
+                "selection",
+                "",
+                request.cc,
+            )
+            .record(dkr_kernel_registry::telemetry::Event::Rejected);
+        }
         result.map_err(anyhow::Error::msg)
     }
 
@@ -664,40 +751,72 @@ mod tests {
 
     #[test]
     fn dkr_nonzero_i16_typed_abi() {
-        assert_eq!(ElementType::I16.size_bytes(),2);
+        assert_eq!(ElementType::I16.size_bytes(), 2);
         assert_eq!(serde_json::to_string(&ElementType::I16).unwrap(), "\"i16\"");
-        assert_eq!(serde_json::from_str::<ElementType>("\"i16\"").unwrap(),ElementType::I16);
-        let tensor=Parameter::Tensor{name:"input".into(),dtype:ElementType::I16,rank:1,
-            access:Access::Read,representation:None};
-        assert_eq!(tensor.ptx_width(),64);
+        assert_eq!(
+            serde_json::from_str::<ElementType>("\"i16\"").unwrap(),
+            ElementType::I16
+        );
+        let tensor = Parameter::Tensor {
+            name: "input".into(),
+            dtype: ElementType::I16,
+            rank: 1,
+            access: Access::Read,
+            representation: None,
+        };
+        assert_eq!(tensor.ptx_width(), 64);
     }
 
     #[test]
     fn dkr_argsort_f64_typed_abi() {
         assert_eq!(ElementType::F64.size_bytes(), 8);
         assert_eq!(serde_json::to_string(&ElementType::F64).unwrap(), "\"f64\"");
-        assert_eq!(serde_json::from_str::<ElementType>("\"f64\"").unwrap(), ElementType::F64);
-        let scalar = Parameter::Scalar { name: "value".into(), dtype: ElementType::F64 };
+        assert_eq!(
+            serde_json::from_str::<ElementType>("\"f64\"").unwrap(),
+            ElementType::F64
+        );
+        let scalar = Parameter::Scalar {
+            name: "value".into(),
+            dtype: ElementType::F64,
+        };
         assert_eq!(scalar.ptx_width(), 64);
         assert_eq!(param_bit_width(".param .f64 value"), Some(64));
-        let tensor = Parameter::Tensor { name: "values".into(), dtype: ElementType::F64,
-            rank: 1, access: Access::Read, representation: None };
+        let tensor = Parameter::Tensor {
+            name: "values".into(),
+            dtype: ElementType::F64,
+            rank: 1,
+            access: Access::Read,
+            representation: None,
+        };
         assert_eq!(tensor.ptx_width(), 64);
-        let (dir,path,mut request)=fixture();
-        let mut manifest:KernelManifest=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let ptx=std::fs::read_to_string(dir.path().join("fused.ptx")).unwrap().replace(".f32 alpha",".f64 alpha");
+        let (dir, path, mut request) = fixture();
+        let mut manifest: KernelManifest =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let ptx = std::fs::read_to_string(dir.path().join("fused.ptx"))
+            .unwrap()
+            .replace(".f32 alpha", ".f64 alpha");
         for arg in &mut manifest.arguments {
-            match arg { Parameter::Tensor {dtype,..}|Parameter::Scalar {dtype,..}=>*dtype=ElementType::F64 }
+            match arg {
+                Parameter::Tensor { dtype, .. } | Parameter::Scalar { dtype, .. } => {
+                    *dtype = ElementType::F64
+                }
+            }
         }
         for arg in &mut request.args {
-            match arg { Argument::Tensor {dtype,..}|Argument::Scalar {dtype}=>*dtype=ElementType::F64 }
+            match arg {
+                Argument::Tensor { dtype, .. } | Argument::Scalar { dtype } => {
+                    *dtype = ElementType::F64
+                }
+            }
         }
-        manifest.sha256=digest(ptx.as_bytes());
-        std::fs::write(dir.path().join("fused.ptx"),ptx).unwrap();
-        std::fs::write(&path,serde_json::to_vec(&manifest).unwrap()).unwrap();
-        let catalog=KernelCatalog::discover(dir.path()).unwrap();
+        manifest.sha256 = digest(ptx.as_bytes());
+        std::fs::write(dir.path().join("fused.ptx"), ptx).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let catalog = KernelCatalog::discover(dir.path()).unwrap();
         assert!(catalog.resolve(&request).is_ok());
-        if let Argument::Tensor {dtype,..}=&mut request.args[0] {*dtype=ElementType::F32;}
+        if let Argument::Tensor { dtype, .. } = &mut request.args[0] {
+            *dtype = ElementType::F32;
+        }
         assert!(catalog.resolve(&request).is_err());
     }
 
@@ -766,20 +885,29 @@ mod tests {
         (dir, path, request)
     }
 
-
     fn write_shard(path: &Path, profiles: Vec<KernelManifest>) {
-        std::fs::write(path, serde_json::to_vec(&KernelShard {
-            schema: SHARD_SCHEMA.into(), profiles,
-        }).unwrap()).unwrap();
+        std::fs::write(
+            path,
+            serde_json::to_vec(&KernelShard {
+                schema: SHARD_SCHEMA.into(),
+                profiles,
+            })
+            .unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
     fn scalable_shards_share_images_and_preserve_explicit_variant_selection() {
         let (dir, path, request) = fixture();
-        let manifest: KernelManifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let manifest: KernelManifest =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let second = "fused_variant";
         let original = std::fs::read_to_string(dir.path().join("fused.ptx")).unwrap();
-        let combined = format!("{original}\n{}", original[original.find(".visible").unwrap()..].replace("fused", second));
+        let combined = format!(
+            "{original}\n{}",
+            original[original.find(".visible").unwrap()..].replace("fused", second)
+        );
         std::fs::write(dir.path().join("fused.ptx"), &combined).unwrap();
         let mut a = manifest;
         a.sha256 = digest(combined.as_bytes());
@@ -796,8 +924,14 @@ mod tests {
         assert_eq!(VerifiedKernel::read_package(&path).unwrap().len(), 2);
         let first_hash = first.manifest_sha256.clone();
         write_shard(&path, vec![b.clone(), a.clone()]);
-        assert_eq!(KernelCatalog::discover(dir.path()).unwrap()
-            .select(&a.implementation_id, &request).unwrap().manifest_sha256, first_hash);
+        assert_eq!(
+            KernelCatalog::discover(dir.path())
+                .unwrap()
+                .select(&a.implementation_id, &request)
+                .unwrap()
+                .manifest_sha256,
+            first_hash
+        );
         b.entry = "absent".into();
         write_shard(&path, vec![a.clone(), b.clone()]);
         assert!(KernelCatalog::discover(dir.path()).is_err());
@@ -819,11 +953,13 @@ mod tests {
             let sub = dir.path().join(format!("shard-{start}"));
             std::fs::create_dir(&sub).unwrap();
             std::fs::copy(dir.path().join("fused.ptx"), sub.join("fused.ptx")).unwrap();
-            let rows = (start..(start + MAX_PROFILES_PER_SHARD).min(2151)).map(|i| {
-                let mut row = m.clone();
-                row.implementation_id = format!("variant.{i}");
-                row
-            }).collect();
+            let rows = (start..(start + MAX_PROFILES_PER_SHARD).min(2151))
+                .map(|i| {
+                    let mut row = m.clone();
+                    row.implementation_id = format!("variant.{i}");
+                    row
+                })
+                .collect();
             write_shard(&sub.join(MANIFEST_FILENAME), rows);
         }
         std::fs::remove_file(&path).unwrap();
@@ -831,19 +967,25 @@ mod tests {
         assert_eq!(catalog.len(), 2151);
         assert_eq!(MAX_DISCOVERED_PACKAGES, 512);
         assert!(KernelCatalog::load(&vec![path.clone(); MAX_DISCOVERED_PACKAGES + 1]).is_err());
-        for start in (2151..MAX_CATALOG_PROFILES+1).step_by(MAX_PROFILES_PER_SHARD) {
+        for start in (2151..MAX_CATALOG_PROFILES + 1).step_by(MAX_PROFILES_PER_SHARD) {
             let sub = dir.path().join(format!("extra-{start}"));
             std::fs::create_dir(&sub).unwrap();
             std::fs::copy(dir.path().join("fused.ptx"), sub.join("fused.ptx")).unwrap();
-            write_shard(&sub.join(MANIFEST_FILENAME),
-                (start..(start+MAX_PROFILES_PER_SHARD).min(MAX_CATALOG_PROFILES+1)).map(|i| {
-                    let mut row = m.clone();
-                    row.implementation_id = format!("variant.{i}");
-                    row
-                }).collect());
+            write_shard(
+                &sub.join(MANIFEST_FILENAME),
+                (start..(start + MAX_PROFILES_PER_SHARD).min(MAX_CATALOG_PROFILES + 1))
+                    .map(|i| {
+                        let mut row = m.clone();
+                        row.implementation_id = format!("variant.{i}");
+                        row
+                    })
+                    .collect(),
+            );
         }
         let err = KernelCatalog::discover(dir.path()).err().unwrap();
-        assert!(err.to_string().contains("logical kernel profile count exceeded"));
+        assert!(err
+            .to_string()
+            .contains("logical kernel profile count exceeded"));
         // Remove the extra shards before testing malformed single shards.
         for entry in std::fs::read_dir(dir.path()).unwrap() {
             let entry = entry.unwrap();
@@ -862,7 +1004,8 @@ mod tests {
         let (dir, _, request) = fixture();
         let (first, second) = std::thread::scope(|scope| {
             let first = scope.spawn(|| KernelCatalog::discover_shared(dir.path()).unwrap());
-            let second = scope.spawn(|| KernelCatalog::discover_shared(&dir.path().join(".")).unwrap());
+            let second =
+                scope.spawn(|| KernelCatalog::discover_shared(&dir.path().join(".")).unwrap());
             (first.join().unwrap(), second.join().unwrap())
         });
         assert!(Arc::ptr_eq(&first, &second));
@@ -885,7 +1028,7 @@ mod tests {
     #[test]
     fn loads_without_asd_and_checks_typed_arguments() {
         let (dir, path, request) = fixture();
-        let catalog = KernelCatalog::load(&[path.clone()]).unwrap();
+        let catalog = KernelCatalog::load(std::slice::from_ref(&path)).unwrap();
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(dir.path().join("fused.ptx")).unwrap();
         let kernel = catalog.select("pascal.f32.scalar", &request).unwrap();
@@ -926,11 +1069,17 @@ mod tests {
         let verified = VerifiedKernel::read(&path).unwrap();
         assert_eq!(verified.cubin.as_deref(), Some(cubin.as_slice()));
         std::fs::write(dir.path().join("fused.cubin"), b"corrupted").unwrap();
-        assert!(VerifiedKernel::read(&path).unwrap_err().to_string().contains("digest"));
+        assert!(VerifiedKernel::read(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("digest"));
 
         manifest.cubin_sha256 = Some(digest(b"corrupted"));
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(VerifiedKernel::read(&path).unwrap_err().to_string().contains("ELF"));
+        assert!(VerifiedKernel::read(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("ELF"));
 
         // A valid CUDA ELF for a different physical SM must never be selected.
         // CUDA control flags (e.g. EF_CUDA_64BIT_ADDRESS) do not alter SM.
@@ -942,7 +1091,10 @@ mod tests {
         manifest.cubin_sha256 = Some(digest(&cubin));
         std::fs::write(dir.path().join("fused.cubin"), &cubin).unwrap();
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(VerifiedKernel::read(&path).unwrap_err().to_string().contains("target SM"));
+        assert!(VerifiedKernel::read(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("target SM"));
 
         manifest.cubin_sha256 = None;
         assert!(manifest.validate().is_err());

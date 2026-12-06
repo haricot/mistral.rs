@@ -170,38 +170,37 @@ impl HqqBits {
                     }
                     #[cfg(not(feature = "dkr-static-closure-probe"))]
                     {
-                    // Use CUDA kernel for 8-bit (which is essentially a copy)
-                    let dev = get_cuda_device(&wq)?;
-                    let wq = wq.to_dtype(DType::U8)?;
-                    let (wq_storage, _) = wq.storage_and_layout();
-                    let wq_storage = match &*wq_storage {
-                        Storage::Cuda(s) => s,
-                        _ => candle_core::bail!("Expected CUDA storage"),
-                    };
+                        // Use CUDA kernel for 8-bit (which is essentially a copy)
+                        let dev = get_cuda_device(&wq)?;
+                        let wq = wq.to_dtype(DType::U8)?;
+                        let (wq_storage, _) = wq.storage_and_layout();
+                        let wq_storage = match &*wq_storage {
+                            Storage::Cuda(s) => s,
+                            _ => candle_core::bail!("Expected CUDA storage"),
+                        };
 
-                    let output_shape = wq.shape().clone();
-                    let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
+                        let output_shape = wq.shape().clone();
+                        let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
 
-                    unsafe {
-                        let (output_ptr, output_guard) = output.device_ptr(output.stream());
-                        let (input_ptr, _input_guard) = crate::utils::slice_ptr(
-                            wq_storage.as_cuda_slice::<u8>()?,
-                            wq.layout().start_offset(),
-                        );
+                        unsafe {
+                            let (output_ptr, output_guard) = output.device_ptr(output.stream());
+                            let (input_ptr, _input_guard) = crate::utils::slice_ptr(
+                                wq_storage.as_cuda_slice::<u8>()?,
+                                wq.layout().start_offset(),
+                            );
 
-                        bitpack_ffi::launch_pack_8bit_kernel(
-                            input_ptr as *const u8,
-                            output_ptr as *mut u8,
-                            output_shape.elem_count(),
-                            dev.cuda_stream().cu_stream(),
-                        );
-                        drop(output_guard);
-                    }
+                            bitpack_ffi::launch_pack_8bit_kernel(
+                                input_ptr as *const u8,
+                                output_ptr as *mut u8,
+                                output_shape.elem_count(),
+                                dev.cuda_stream().cu_stream(),
+                            );
+                            drop(output_guard);
+                        }
 
-                    let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
-                    let storage = Storage::Cuda(storage);
-                    return Ok(Tensor::from((storage, output_shape)));
-
+                        let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
+                        let storage = Storage::Cuda(storage);
+                        return Ok(Tensor::from((storage, output_shape)));
                     }
                 }
 
@@ -261,40 +260,39 @@ impl HqqBits {
                     }
                     #[cfg(not(feature = "dkr-static-closure-probe"))]
                     {
-                    // Use CUDA kernel for 4-bit packing
-                    let dev = get_cuda_device(&wq_in)?;
-                    let wq = wq_in.to_dtype(DType::U8)?;
-                    let (wq_storage, _) = wq.storage_and_layout();
-                    let wq_storage = match &*wq_storage {
-                        Storage::Cuda(s) => s,
-                        _ => candle_core::bail!("Expected CUDA storage"),
-                    };
+                        // Use CUDA kernel for 4-bit packing
+                        let dev = get_cuda_device(&wq_in)?;
+                        let wq = wq_in.to_dtype(DType::U8)?;
+                        let (wq_storage, _) = wq.storage_and_layout();
+                        let wq_storage = match &*wq_storage {
+                            Storage::Cuda(s) => s,
+                            _ => candle_core::bail!("Expected CUDA storage"),
+                        };
 
-                    let output_height = wq.dims()[0] / 2;
-                    let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
-                    let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
+                        let output_height = wq.dims()[0] / 2;
+                        let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
+                        let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
 
-                    unsafe {
-                        let (output_ptr, output_guard) = output.device_ptr(output.stream());
-                        let (input_ptr, _input_guard) = crate::utils::slice_ptr(
-                            wq_storage.as_cuda_slice::<u8>()?,
-                            wq.layout().start_offset(),
-                        );
+                        unsafe {
+                            let (output_ptr, output_guard) = output.device_ptr(output.stream());
+                            let (input_ptr, _input_guard) = crate::utils::slice_ptr(
+                                wq_storage.as_cuda_slice::<u8>()?,
+                                wq.layout().start_offset(),
+                            );
 
-                        bitpack_ffi::launch_pack_4bit_kernel(
-                            input_ptr as *const u8,
-                            output_ptr as *mut u8,
-                            wq.dims()[0],
-                            wq.dims()[1],
-                            dev.cuda_stream().cu_stream(),
-                        );
-                        drop(output_guard);
-                    }
+                            bitpack_ffi::launch_pack_4bit_kernel(
+                                input_ptr as *const u8,
+                                output_ptr as *mut u8,
+                                wq.dims()[0],
+                                wq.dims()[1],
+                                dev.cuda_stream().cu_stream(),
+                            );
+                            drop(output_guard);
+                        }
 
-                    let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
-                    let storage = Storage::Cuda(storage);
-                    return Ok(Tensor::from((storage, output_shape)));
-
+                        let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
+                        let storage = Storage::Cuda(storage);
+                        return Ok(Tensor::from((storage, output_shape)));
                     }
                 }
 
@@ -363,40 +361,39 @@ impl HqqBits {
                     }
                     #[cfg(not(feature = "dkr-static-closure-probe"))]
                     {
-                    // Use CUDA kernel for 2-bit packing
-                    let dev = get_cuda_device(&wq_in)?;
-                    let wq = wq_in.to_dtype(DType::U8)?;
-                    let (wq_storage, _) = wq.storage_and_layout();
-                    let wq_storage = match &*wq_storage {
-                        Storage::Cuda(s) => s,
-                        _ => candle_core::bail!("Expected CUDA storage"),
-                    };
+                        // Use CUDA kernel for 2-bit packing
+                        let dev = get_cuda_device(&wq_in)?;
+                        let wq = wq_in.to_dtype(DType::U8)?;
+                        let (wq_storage, _) = wq.storage_and_layout();
+                        let wq_storage = match &*wq_storage {
+                            Storage::Cuda(s) => s,
+                            _ => candle_core::bail!("Expected CUDA storage"),
+                        };
 
-                    let output_height = wq.dims()[0] / 4;
-                    let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
-                    let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
+                        let output_height = wq.dims()[0] / 4;
+                        let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
+                        let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
 
-                    unsafe {
-                        let (output_ptr, output_guard) = output.device_ptr(output.stream());
-                        let (input_ptr, _input_guard) = crate::utils::slice_ptr(
-                            wq_storage.as_cuda_slice::<u8>()?,
-                            wq.layout().start_offset(),
-                        );
+                        unsafe {
+                            let (output_ptr, output_guard) = output.device_ptr(output.stream());
+                            let (input_ptr, _input_guard) = crate::utils::slice_ptr(
+                                wq_storage.as_cuda_slice::<u8>()?,
+                                wq.layout().start_offset(),
+                            );
 
-                        bitpack_ffi::launch_pack_2bit_kernel(
-                            input_ptr as *const u8,
-                            output_ptr as *mut u8,
-                            wq.dims()[0],
-                            wq.dims()[1],
-                            dev.cuda_stream().cu_stream(),
-                        );
-                        drop(output_guard);
-                    }
+                            bitpack_ffi::launch_pack_2bit_kernel(
+                                input_ptr as *const u8,
+                                output_ptr as *mut u8,
+                                wq.dims()[0],
+                                wq.dims()[1],
+                                dev.cuda_stream().cu_stream(),
+                            );
+                            drop(output_guard);
+                        }
 
-                    let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
-                    let storage = Storage::Cuda(storage);
-                    Ok(Tensor::from((storage, output_shape)))
-
+                        let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
+                        let storage = Storage::Cuda(storage);
+                        Ok(Tensor::from((storage, output_shape)))
                     }
                 } else {
                     // CPU fallback
@@ -448,39 +445,38 @@ impl HqqBits {
                     }
                     #[cfg(not(feature = "dkr-static-closure-probe"))]
                     {
-                    // Use CUDA kernel for efficient 3-bit packing
-                    let dev = get_cuda_device(&wq)?;
-                    let (wq_storage, _) = wq.storage_and_layout();
-                    let wq_storage = match &*wq_storage {
-                        Storage::Cuda(s) => s,
-                        _ => candle_core::bail!("Expected CUDA storage"),
-                    };
+                        // Use CUDA kernel for efficient 3-bit packing
+                        let dev = get_cuda_device(&wq)?;
+                        let (wq_storage, _) = wq.storage_and_layout();
+                        let wq_storage = match &*wq_storage {
+                            Storage::Cuda(s) => s,
+                            _ => candle_core::bail!("Expected CUDA storage"),
+                        };
 
-                    let output_height = padded_height / 10;
-                    let output_shape = Shape::from_dims(&[output_height, wq_in.dims()[1]]);
-                    let output = unsafe { dev.alloc::<i32>(output_shape.elem_count())? };
+                        let output_height = padded_height / 10;
+                        let output_shape = Shape::from_dims(&[output_height, wq_in.dims()[1]]);
+                        let output = unsafe { dev.alloc::<i32>(output_shape.elem_count())? };
 
-                    unsafe {
-                        let (output_ptr, output_guard) = output.device_ptr(output.stream());
-                        let (input_ptr, _input_guard) = crate::utils::slice_ptr(
-                            wq_storage.as_cuda_slice::<u32>()?,
-                            wq.layout().start_offset(),
-                        );
+                        unsafe {
+                            let (output_ptr, output_guard) = output.device_ptr(output.stream());
+                            let (input_ptr, _input_guard) = crate::utils::slice_ptr(
+                                wq_storage.as_cuda_slice::<u32>()?,
+                                wq.layout().start_offset(),
+                            );
 
-                        bitpack_ffi::launch_pack_3bit_kernel(
-                            input_ptr as *const u32,
-                            output_ptr as *mut i32,
-                            padded_height,
-                            wq_in.dims()[1],
-                            dev.cuda_stream().cu_stream(),
-                        );
-                        drop(output_guard);
-                    }
+                            bitpack_ffi::launch_pack_3bit_kernel(
+                                input_ptr as *const u32,
+                                output_ptr as *mut i32,
+                                padded_height,
+                                wq_in.dims()[1],
+                                dev.cuda_stream().cu_stream(),
+                            );
+                            drop(output_guard);
+                        }
 
-                    let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
-                    let storage = Storage::Cuda(storage);
-                    return Ok(Tensor::from((storage, output_shape)));
-
+                        let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
+                        let storage = Storage::Cuda(storage);
+                        return Ok(Tensor::from((storage, output_shape)));
                     }
                 }
 
@@ -528,40 +524,39 @@ impl HqqBits {
                     }
                     #[cfg(not(feature = "dkr-static-closure-probe"))]
                     {
-                    // Use CUDA kernel for 1-bit packing
-                    let dev = get_cuda_device(&wq_in)?;
-                    let wq = wq_in.to_dtype(DType::U8)?;
-                    let (wq_storage, _) = wq.storage_and_layout();
-                    let wq_storage = match &*wq_storage {
-                        Storage::Cuda(s) => s,
-                        _ => candle_core::bail!("Expected CUDA storage"),
-                    };
+                        // Use CUDA kernel for 1-bit packing
+                        let dev = get_cuda_device(&wq_in)?;
+                        let wq = wq_in.to_dtype(DType::U8)?;
+                        let (wq_storage, _) = wq.storage_and_layout();
+                        let wq_storage = match &*wq_storage {
+                            Storage::Cuda(s) => s,
+                            _ => candle_core::bail!("Expected CUDA storage"),
+                        };
 
-                    let output_height = wq.dims()[0] / 8;
-                    let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
-                    let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
+                        let output_height = wq.dims()[0] / 8;
+                        let output_shape = Shape::from_dims(&[output_height, wq.dims()[1]]);
+                        let output = unsafe { dev.alloc::<u8>(output_shape.elem_count())? };
 
-                    unsafe {
-                        let (output_ptr, output_guard) = output.device_ptr(output.stream());
-                        let (input_ptr, _input_guard) = crate::utils::slice_ptr(
-                            wq_storage.as_cuda_slice::<u8>()?,
-                            wq.layout().start_offset(),
-                        );
+                        unsafe {
+                            let (output_ptr, output_guard) = output.device_ptr(output.stream());
+                            let (input_ptr, _input_guard) = crate::utils::slice_ptr(
+                                wq_storage.as_cuda_slice::<u8>()?,
+                                wq.layout().start_offset(),
+                            );
 
-                        bitpack_ffi::launch_pack_1bit_kernel(
-                            input_ptr as *const u8,
-                            output_ptr as *mut u8,
-                            wq.dims()[0],
-                            wq.dims()[1],
-                            dev.cuda_stream().cu_stream(),
-                        );
-                        drop(output_guard);
-                    }
+                            bitpack_ffi::launch_pack_1bit_kernel(
+                                input_ptr as *const u8,
+                                output_ptr as *mut u8,
+                                wq.dims()[0],
+                                wq.dims()[1],
+                                dev.cuda_stream().cu_stream(),
+                            );
+                            drop(output_guard);
+                        }
 
-                    let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
-                    let storage = Storage::Cuda(storage);
-                    Ok(Tensor::from((storage, output_shape)))
-
+                        let storage = CudaStorage::wrap_cuda_slice(output, dev.clone());
+                        let storage = Storage::Cuda(storage);
+                        Ok(Tensor::from((storage, output_shape)))
                     }
                 } else {
                     // CPU fallback
@@ -927,9 +922,13 @@ impl HqqLayer {
         if self.cfg.axis as usize != 0 {
             candle_core::bail!("CUDA HQQ dequantization requires axis == 0");
         }
-        let bits=self.cfg.bits as usize;
-        let inner=dynamic::dequantize(&self.w_q,&self.scales,&self.zeros,bits)?;
-        let inner=if bits==3 {inner.narrow(0,0,self.cfg.group_size.into())?}else{inner};
+        let bits = self.cfg.bits as usize;
+        let inner = dynamic::dequantize(&self.w_q, &self.scales, &self.zeros, bits)?;
+        let inner = if bits == 3 {
+            inner.narrow(0, 0, self.cfg.group_size.into())?
+        } else {
+            inner
+        };
         inner.reshape(&self.w_shape)
     }
 

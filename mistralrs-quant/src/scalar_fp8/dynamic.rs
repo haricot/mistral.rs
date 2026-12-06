@@ -49,12 +49,14 @@ fn prepare(key: CastKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
         args: vec![
             tensor(element(key.source)?, vec![key.elements]),
             tensor(element(key.destination)?, vec![key.elements]),
-            Argument::Scalar { dtype: ElementType::U64 },
+            Argument::Scalar {
+                dtype: ElementType::U64,
+            },
         ],
         grid: [
-            u32::try_from(key.elements.div_ceil(BLOCK))
-                .map_err(candle_core::Error::wrap)?,
-            1, 1,
+            u32::try_from(key.elements.div_ceil(BLOCK)).map_err(candle_core::Error::wrap)?,
+            1,
+            1,
         ],
         max_dynamic_shared_mem_bytes: 0,
     };
@@ -99,12 +101,17 @@ pub(super) fn try_cast(
     let device_cuda = storage.device();
     let device = Device::Cuda(device_cuda.clone());
     let stream = device_cuda.cuda_stream();
-    let key = CastKey { source, destination, elements };
+    let key = CastKey {
+        source,
+        destination,
+        elements,
+    };
     let count = u64::try_from(elements).map_err(candle_core::Error::wrap)?;
 
     HOT_PLANS.with(|plans| {
         plans.borrow_mut().with_plan(
-            key, &device,
+            key,
+            &device,
             || prepare(key, &device),
             |plan| {
                 macro_rules! launch {
@@ -124,7 +131,10 @@ pub(super) fn try_cast(
                             }
                             .map_err(|error| candle_core::Error::msg(error.to_string()))?;
                         }
-                        Ok(Some((CudaStorage::wrap_cuda_slice(output, device_cuda.clone()), shape)))
+                        Ok(Some((
+                            CudaStorage::wrap_cuda_slice(output, device_cuda.clone()),
+                            shape,
+                        )))
                     }};
                 }
                 match (source, destination) {
@@ -153,8 +163,8 @@ mod tests {
         let device = Device::new_cuda(0)?;
         // Exactly representable values and saturation endpoints.
         let values = vec![
-            -448.0f32, -240.0, -32.0, -6.0, -2.0, -1.0,
-            0.0, 1.0, 2.0, 6.0, 32.0, 240.0, 448.0, 512.0,
+            -448.0f32, -240.0, -32.0, -6.0, -2.0, -1.0, 0.0, 1.0, 2.0, 6.0, 32.0, 240.0, 448.0,
+            512.0,
         ];
         for source in [DType::F16, DType::BF16, DType::F32] {
             let x = Tensor::from_vec(values.clone(), values.len(), &device)?.to_dtype(source)?;
@@ -163,17 +173,16 @@ mod tests {
             let actual = decoded.to_dtype(DType::F32)?.to_vec1::<f32>()?;
             for (original, output) in values.iter().zip(actual.iter()) {
                 let expected = (*original).clamp(-448.0, 448.0);
-                assert!((expected - *output).abs() < 0.001,
-                    "FP8 E4M3 cast dtype={source:?}: {output} != {expected}");
+                assert!(
+                    (expected - *output).abs() < 0.001,
+                    "FP8 E4M3 cast dtype={source:?}: {output} != {expected}"
+                );
             }
             let cached = HOT_PLANS.with(|hot| hot.borrow().len());
             let again = super::super::ops::dtype_to_fp8(&x)?;
             assert_eq!(cached, HOT_PLANS.with(|hot| hot.borrow().len()));
             let roundtrip = super::super::ops::fp8_to_dtype(&again, source)?;
-            assert_eq!(
-                actual,
-                roundtrip.to_dtype(DType::F32)?.to_vec1::<f32>()?
-            );
+            assert_eq!(actual, roundtrip.to_dtype(DType::F32)?.to_vec1::<f32>()?);
         }
         Ok(())
     }

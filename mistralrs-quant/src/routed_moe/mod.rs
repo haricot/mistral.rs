@@ -39,10 +39,14 @@ pub struct RoutedActivation<'a> {
 
 impl RoutedActivation<'_> {
     fn apply(&self, gate: &Tensor, up: &Tensor) -> Result<Tensor> {
-        #[cfg(all(feature = "cuda",feature = "dkr-static-closure-probe"))]
-        if gate.device().is_cuda() && gate.dtype()==up.dtype()
-            && matches!(gate.dtype(),DType::F16|DType::BF16|DType::F32){
-            if let Some(act)=self.fused{return crate::gguf::group::typed_glu(gate,up,act);}
+        #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+        if gate.device().is_cuda()
+            && gate.dtype() == up.dtype()
+            && matches!(gate.dtype(), DType::F16 | DType::BF16 | DType::F32)
+        {
+            if let Some(act) = self.fused {
+                return crate::gguf::group::typed_glu(gate, up, act);
+            }
         }
         if matches!(gate.dtype(), DType::BF16 | DType::F16 | DType::F32)
             && gate.dtype() == up.dtype()
@@ -57,8 +61,11 @@ impl RoutedActivation<'_> {
     #[cfg(feature = "cuda")]
     fn split(&self, packed: &Tensor, split: usize) -> Result<Tensor> {
         #[cfg(feature = "dkr-static-closure-probe")]
-        if packed.device().is_cuda(){
-            return self.apply(&packed.narrow(D::Minus1,0,split)?,&packed.narrow(D::Minus1,split,split)?);
+        if packed.device().is_cuda() {
+            return self.apply(
+                &packed.narrow(D::Minus1, 0, split)?,
+                &packed.narrow(D::Minus1, split, split)?,
+            );
         }
         if matches!(packed.dtype(), DType::BF16 | DType::F16 | DType::F32) {
             if let Some(activation) = self.fused {
@@ -128,39 +135,96 @@ impl RoutedExperts<'_> {
         // whole-expert pipelines. Do not enter those producers in the probe.
         #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
         if forward.xs_flat.device().is_cuda()
-            && self.members().iter().all(|member| member.get_qtensor().is_some()) {
-            if forward.lora.is_some() && forward.topk_ids.dtype()==DType::U32
-                && crate::group_allowed(forward.xs_flat,&self.members()){
-                let grouped=matches!(self.select_cuda_fast_path(&forward),Some(cuda::CudaRoute::Grouped));
-                if grouped && self.grouped_lora_preserves_route_order()
-                    && self.members().iter().all(|m|m.get_qtensor().is_some_and(|w|crate::supports_mmq(w.dtype())&&w.shape().rank()==3&&w.shape().dims()[2]%256==0))
-                    && forward.activation.fused.is_some_and(|a|!matches!(a,GluActivationType::Sigmoid)){
-                    if let Some(y)=self.forward_grouped(&forward)?{return Ok(y);}
+            && self
+                .members()
+                .iter()
+                .all(|member| member.get_qtensor().is_some())
+        {
+            if forward.lora.is_some()
+                && forward.topk_ids.dtype() == DType::U32
+                && crate::group_allowed(forward.xs_flat, &self.members())
+            {
+                let grouped = matches!(
+                    self.select_cuda_fast_path(&forward),
+                    Some(cuda::CudaRoute::Grouped)
+                );
+                if grouped
+                    && self.grouped_lora_preserves_route_order()
+                    && self.members().iter().all(|m| {
+                        m.get_qtensor().is_some_and(|w| {
+                            crate::supports_mmq(w.dtype())
+                                && w.shape().rank() == 3
+                                && w.shape().dims()[2] % 256 == 0
+                        })
+                    })
+                    && forward
+                        .activation
+                        .fused
+                        .is_some_and(|a| !matches!(a, GluActivationType::Sigmoid))
+                {
+                    if let Some(y) = self.forward_grouped(&forward)? {
+                        return Ok(y);
+                    }
                 } else if !grouped {
-                    if let Some(y)=self.forward_decode_lora(&forward)?{return Ok(y);}
+                    if let Some(y) = self.forward_decode_lora(&forward)? {
+                        return Ok(y);
+                    }
                 }
             }
             // Preserve the historical grouped/per-assignment policy for
             // bias-free, non-LoRA fused GGUF execution.
-            if forward.lora.is_none() && forward.topk_ids.dtype()==DType::U32
-                && !self.members().iter().any(|m|m.has_bias())
-                && crate::group_allowed(forward.xs_flat,&self.members()){
-                if let (Some(gate),Some(up),Some(down),Some(act))=
-                    (self.gate.get_qtensor(),self.up.get_qtensor(),self.down.get_qtensor(),forward.activation.fused){
-                    let supported=|q:&candle_core::quantized::QTensor|crate::supports_mmq(q.dtype())
-                        || q.dtype()==candle_core::quantized::GgmlDType::Q8_1;
-                    if gate.shape().rank()==3 && down.shape().rank()==3 && gate.shape()==up.shape()
-                        && gate.dtype()==up.dtype() && supported(&gate) && supported(&down) {
-                        let grouped=matches!(self.select_cuda_fast_path(&forward),Some(cuda::CudaRoute::Grouped))
-                            && crate::supports_mmq(gate.dtype()) && crate::supports_mmq(down.dtype())
-                            && gate.shape().dims()[2]%256==0 && down.shape().dims()[2]%256==0;
-                        if grouped{
-                            return crate::gguf::fast_mmq::typed_moe_pipeline(&gate,&up,&down,forward.xs_flat,forward.topk_ids,
-                                forward.topk_weights,act as i32,forward.original_dtype);
+            if forward.lora.is_none()
+                && forward.topk_ids.dtype() == DType::U32
+                && !self.members().iter().any(|m| m.has_bias())
+                && crate::group_allowed(forward.xs_flat, &self.members())
+            {
+                if let (Some(gate), Some(up), Some(down), Some(act)) = (
+                    self.gate.get_qtensor(),
+                    self.up.get_qtensor(),
+                    self.down.get_qtensor(),
+                    forward.activation.fused,
+                ) {
+                    let supported = |q: &candle_core::quantized::QTensor| {
+                        crate::supports_mmq(q.dtype())
+                            || q.dtype() == candle_core::quantized::GgmlDType::Q8_1
+                    };
+                    if gate.shape().rank() == 3
+                        && down.shape().rank() == 3
+                        && gate.shape() == up.shape()
+                        && gate.dtype() == up.dtype()
+                        && supported(&gate)
+                        && supported(&down)
+                    {
+                        let grouped = matches!(
+                            self.select_cuda_fast_path(&forward),
+                            Some(cuda::CudaRoute::Grouped)
+                        ) && crate::supports_mmq(gate.dtype())
+                            && crate::supports_mmq(down.dtype())
+                            && gate.shape().dims()[2] % 256 == 0
+                            && down.shape().dims()[2] % 256 == 0;
+                        if grouped {
+                            return crate::gguf::fast_mmq::typed_moe_pipeline(
+                                &gate,
+                                &up,
+                                &down,
+                                forward.xs_flat,
+                                forward.topk_ids,
+                                forward.topk_weights,
+                                act as i32,
+                                forward.original_dtype,
+                            );
                         }
-                        if matches!(act,GluActivationType::Gelu|GluActivationType::Silu){
-                            return crate::gguf::fast_mmvq::typed_fused_moe_decode(&gate,&up,&down,forward.xs_flat,forward.topk_ids,
-                                forward.topk_weights,act,forward.original_dtype);
+                        if matches!(act, GluActivationType::Gelu | GluActivationType::Silu) {
+                            return crate::gguf::fast_mmvq::typed_fused_moe_decode(
+                                &gate,
+                                &up,
+                                &down,
+                                forward.xs_flat,
+                                forward.topk_ids,
+                                forward.topk_weights,
+                                act,
+                                forward.original_dtype,
+                            );
                         }
                     }
                 }
@@ -240,10 +304,14 @@ impl RoutedExperts<'_> {
         };
         #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
         let down_input = if gate.device().is_cuda()
-            && self.members().iter().all(|member| member.get_qtensor().is_some()) {
-            forward.activation.apply(&gate,&up)?
+            && self
+                .members()
+                .iter()
+                .all(|member| member.get_qtensor().is_some())
+        {
+            forward.activation.apply(&gate, &up)?
         } else {
-            forward.activation.apply(&gate,&up)?
+            forward.activation.apply(&gate, &up)?
         };
         #[cfg(not(all(feature = "cuda", feature = "dkr-static-closure-probe")))]
         let down_input = forward.activation.apply(&gate, &up)?;

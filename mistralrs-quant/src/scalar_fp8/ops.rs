@@ -63,9 +63,9 @@ impl CustomOp1 for Fp8ToDtype {
         use crate::utils::slice_ptr;
 
         #[cfg(feature = "dkr-fp8-cast")]
-        if let Some(result) = super::dynamic::try_cast(
-            input_s, input_l, DType::F8E4M3, self.target_dtype,
-        )? {
+        if let Some(result) =
+            super::dynamic::try_cast(input_s, input_l, DType::F8E4M3, self.target_dtype)?
+        {
             return Ok(result);
         }
 
@@ -132,7 +132,9 @@ impl CustomOp1 for Fp8ToDtype {
                     drop(output_guard);
                     CudaStorage::wrap_cuda_slice(output, dev.clone())
                 }
-                other => candle_core::bail!("Unsupported target dtype for FP8 conversion: {other:?}"),
+                other => {
+                    candle_core::bail!("Unsupported target dtype for FP8 conversion: {other:?}")
+                }
             };
 
             Ok((res, input_l.shape().clone()))
@@ -240,9 +242,9 @@ impl CustomOp1 for DtypeToFp8 {
         use crate::utils::slice_ptr;
 
         #[cfg(feature = "dkr-fp8-cast")]
-        if let Some(result) = super::dynamic::try_cast(
-            input_s, input_l, self.source_dtype, DType::F8E4M3,
-        )? {
+        if let Some(result) =
+            super::dynamic::try_cast(input_s, input_l, self.source_dtype, DType::F8E4M3)?
+        {
             return Ok(result);
         }
 
@@ -303,7 +305,9 @@ impl CustomOp1 for DtypeToFp8 {
                         );
                     }
                 }
-                other => candle_core::bail!("Unsupported source dtype for FP8 conversion: {other:?}"),
+                other => {
+                    candle_core::bail!("Unsupported source dtype for FP8 conversion: {other:?}")
+                }
             }
 
             drop(output_guard);

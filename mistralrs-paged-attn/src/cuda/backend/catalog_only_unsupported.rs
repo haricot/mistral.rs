@@ -1,8 +1,8 @@
 //! Explicit capability errors for operations not yet externalized.
 //! No FFI shims or fake successful outputs.
 #![allow(unused_variables)]
-use candle_core::{DType, Result, Tensor};
 use crate::KvCacheScales;
+use candle_core::{DType, Result, Tensor};
 
 #[derive(Clone, Copy)]
 pub struct FlashInferDecodeScratch<'a> {
@@ -25,7 +25,9 @@ pub fn reshape_and_cache_flashinfer(
     slot_mapping: &Tensor,
     scales: KvCacheScales,
 ) -> Result<()> {
-    candle_core::bail!("DKR_PAGED_CATALOG_ONLY: reshape_and_cache_flashinfer is not yet externalized");
+    candle_core::bail!(
+        "DKR_PAGED_CATALOG_ONLY: reshape_and_cache_flashinfer is not yet externalized"
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +62,9 @@ pub fn gather_kv_cache_flashinfer(
     out_dtype: DType,
     scales: KvCacheScales,
 ) -> Result<(Tensor, Tensor)> {
-    candle_core::bail!("DKR_PAGED_CATALOG_ONLY: gather_kv_cache_flashinfer is not yet externalized");
+    candle_core::bail!(
+        "DKR_PAGED_CATALOG_ONLY: gather_kv_cache_flashinfer is not yet externalized"
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -144,7 +148,9 @@ pub fn flash_attn_sinks_varlen_packed(
     softmax_scale: f32,
     window_size: usize,
 ) -> Result<Tensor> {
-    candle_core::bail!("DKR_PAGED_CATALOG_ONLY: flash_attn_sinks_varlen_packed is not yet externalized");
+    candle_core::bail!(
+        "DKR_PAGED_CATALOG_ONLY: flash_attn_sinks_varlen_packed is not yet externalized"
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -171,10 +177,12 @@ mod tests {
         let t = Tensor::zeros((1, 1, 1, 1), DType::F32, &Device::Cpu)?;
         assert!(is_flashinfer_cache(&t, &t));
         let error = flash_attn_sinks(&t, &t, &t, None, 1., 0)
-            .unwrap_err().to_string();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("DKR_PAGED_CATALOG_ONLY: flash_attn_sinks"));
         let error = concat_and_cache_mla(&t, &t, &t, &t, &t)
-            .unwrap_err().to_string();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("DKR_PAGED_CATALOG_ONLY: concat_and_cache_mla"));
         Ok(())
     }

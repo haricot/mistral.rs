@@ -193,7 +193,7 @@ fn check_replay(dtype: DType, high_rank: usize, remap: Remap, device: &Device) -
         unsafe { stream.context().disable_event_tracking() };
     }
     let began = stream.begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_RELAXED);
-    let captured = began.is_ok().then(&forward);
+    let captured = began.is_ok().then(forward);
     let graph = stream.end_capture(
         sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH,
     );

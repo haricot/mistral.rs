@@ -3,38 +3,41 @@
 // Licensed under the Apache License 2.0
 // Copyright contributors to the vLLM project
 
-use std::{
-    sync::{atomic::AtomicUsize, Arc},
-};
+use std::sync::{atomic::AtomicUsize, Arc};
 
-#[cfg(not(feature = "dkr-static-closure-probe"))]
-use std::{cell::RefCell, collections::HashMap};
-#[cfg(not(feature = "dkr-static-closure-probe"))]
-use candle_core::{
-    cuda::cudarc::{cublas::{result::hgemm, sys::cublasOperation_t}, driver::CudaSlice},
-    cuda_backend::WrapErr,
-};
-#[cfg(not(feature = "dkr-static-closure-probe"))]
-use candle_core::{cuda::{cudarc::driver::DevicePtr,CudaStorageSlice},CudaStorage,Storage};
-use candle_core::{DType, Device, Result, Shape, Tensor, D};
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle_core::Context;
 #[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle_core::{
+    cuda::cudarc::{
+        cublas::{result::hgemm, sys::cublasOperation_t},
+        driver::CudaSlice,
+    },
+    cuda_backend::WrapErr,
+};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use candle_core::{
+    cuda::{cudarc::driver::DevicePtr, CudaStorageSlice},
+    CudaStorage, Storage,
+};
+use candle_core::{DType, Device, Result, Shape, Tensor, D};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
 use half::f16;
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::{
-    gptq::marlin_backend::marlin_weight_repack,
-    has_missing_required_tensors, make_dummy_or_error,
+    gptq::marlin_backend::marlin_weight_repack, has_missing_required_tensors, make_dummy_or_error,
     IsqType, QuantMethod, QuantMethodConfig, QuantizeOntoGuard, QuantizedConfig, QuantizedSerde,
     ShardedVarBuilder,
 };
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
-use super::{marlin_ffi::HAVE_MARLIN_KERNELS,marlin_backend::marlin_matmul};
-#[cfg(feature = "dkr-static-closure-probe")]
-use super::marlin_dynamic::{self,Admission};
-#[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::ffi::{gemm_half_q_half_alt, gemm_half_q_half_cuda_part};
+#[cfg(feature = "dkr-static-closure-probe")]
+use super::marlin_dynamic::{self, Admission};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use super::{marlin_backend::marlin_matmul, marlin_ffi::HAVE_MARLIN_KERNELS};
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::ffi::{reconstruct_exllama, reconstruct_gptq};
@@ -107,18 +110,40 @@ impl GptqLayer {
         _groups: i32,
         use_exllama: bool,
     ) -> Result<Tensor> {
-        let (m,k)=a.dims2()?;
-        let index=self.reconstruct_index.as_ref().ok_or_else(||
-            candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
-        crate::typed_quant_launch::check(&a,self.q_weight.device(),DType::F16,&[m,k])?;
-        let reconstruct=if use_exllama{
-            m>if self.bits==8{MAX_Q_GEMM_ROWS_8BIT as usize}else{MAX_Q_GEMM_ROWS as usize}
-        }else{self.bits<4||m>MAX_ALT_GEMM_ROWS as usize};
-        if reconstruct{
-            let dense = reconstruct_dynamic::reconstruct(&self.q_weight,qzeros,&self.scales,index,self.bits)?;
+        let (m, k) = a.dims2()?;
+        let index = self
+            .reconstruct_index
+            .as_ref()
+            .ok_or_else(|| candle_core::Error::msg("GPTQ reconstruction index was not admitted"))?;
+        crate::typed_quant_launch::check(&a, self.q_weight.device(), DType::F16, &[m, k])?;
+        let reconstruct = if use_exllama {
+            m > if self.bits == 8 {
+                MAX_Q_GEMM_ROWS_8BIT as usize
+            } else {
+                MAX_Q_GEMM_ROWS as usize
+            }
+        } else {
+            self.bits < 4 || m > MAX_ALT_GEMM_ROWS as usize
+        };
+        if reconstruct {
+            let dense = reconstruct_dynamic::reconstruct(
+                &self.q_weight,
+                qzeros,
+                &self.scales,
+                index,
+                self.bits,
+            )?;
             return a.matmul(&dense);
         }
-        reconstruct_dynamic::direct_gemm(&a,&self.q_weight,qzeros,&self.scales,index,self.bits,use_exllama)
+        reconstruct_dynamic::direct_gemm(
+            &a,
+            &self.q_weight,
+            qzeros,
+            &self.scales,
+            index,
+            self.bits,
+            use_exllama,
+        )
     }
 
     #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -223,50 +248,52 @@ impl GptqLayer {
 
         if use_reconstruct {
             {
-            let len = (self.q_weight.dims()[0] * 32 / self.bits as usize) * self.q_weight.dims()[1];
-            let temp_dq_ptr = get_tmp_dq_buffer(len).expect("Temporary dequantization buffer not found");
-            // Reconstruct FP16 matrix, then cuBLAS
-            let reconstruct_kernel = if use_exllama {
-                reconstruct_exllama
-            } else {
-                reconstruct_gptq
-            };
-            unsafe {
-                reconstruct_kernel(
-                    b_q_weight,
-                    b_qzeros,
-                    b_scales,
-                    b_g_idx,
-                    temp_dq_ptr,
-                    k,
-                    n,
-                    groups,
-                    self.bits,
-                )
-            };
+                let len =
+                    (self.q_weight.dims()[0] * 32 / self.bits as usize) * self.q_weight.dims()[1];
+                let temp_dq_ptr =
+                    get_tmp_dq_buffer(len).expect("Temporary dequantization buffer not found");
+                // Reconstruct FP16 matrix, then cuBLAS
+                let reconstruct_kernel = if use_exllama {
+                    reconstruct_exllama
+                } else {
+                    reconstruct_gptq
+                };
+                unsafe {
+                    reconstruct_kernel(
+                        b_q_weight,
+                        b_qzeros,
+                        b_scales,
+                        b_g_idx,
+                        temp_dq_ptr,
+                        k,
+                        n,
+                        groups,
+                        self.bits,
+                    )
+                };
 
-            let alpha = f16::from_f32_const(1.0);
-            let beta = f16::from_f32_const(0.0);
+                let alpha = f16::from_f32_const(1.0);
+                let beta = f16::from_f32_const(0.0);
 
-            unsafe {
-                hgemm(
-                    *cublas_handle.handle(),
-                    cublasOperation_t::CUBLAS_OP_N,
-                    cublasOperation_t::CUBLAS_OP_N,
-                    n,
-                    m,
-                    k,
-                    &alpha,
-                    temp_dq_ptr as *const _,
-                    n,
-                    a_ptr as *const _,
-                    k,
-                    &beta,
-                    c_ptr,
-                    n,
-                )
-                .w()?
-            };
+                unsafe {
+                    hgemm(
+                        *cublas_handle.handle(),
+                        cublasOperation_t::CUBLAS_OP_N,
+                        cublasOperation_t::CUBLAS_OP_N,
+                        n,
+                        m,
+                        k,
+                        &alpha,
+                        temp_dq_ptr as *const _,
+                        n,
+                        a_ptr as *const _,
+                        k,
+                        &beta,
+                        c_ptr,
+                        n,
+                    )
+                    .w()?
+                };
             }
         } else if use_exllama {
             let max_chunks = m / BLOCK_M_SIZE_MAX;
@@ -357,21 +384,46 @@ impl QuantMethod for GptqLayer {
                 is_awq,
             } => {
                 #[cfg(feature = "dkr-static-closure-probe")]
-                let marlin_admission=if is_marlin{
-                    if use_exllama||g_idx.is_some(){candle_core::bail!("Marlin expects canonical prepacked weights without act-order")}
-                    Some(Admission::admit(&q_weight,&scales,qzeros.as_ref(),bits,is_awq)?)
-                }else{
-                    if is_awq{candle_core::bail!("AWQ has no admitted SIMT route")}
+                let marlin_admission = if is_marlin {
+                    if use_exllama || g_idx.is_some() {
+                        candle_core::bail!(
+                            "Marlin expects canonical prepacked weights without act-order"
+                        )
+                    }
+                    Some(Admission::admit(
+                        &q_weight,
+                        &scales,
+                        qzeros.as_ref(),
+                        bits,
+                        is_awq,
+                    )?)
+                } else {
+                    if is_awq {
+                        candle_core::bail!("AWQ has no admitted SIMT route")
+                    }
                     None
                 };
                 #[cfg(feature = "dkr-static-closure-probe")]
                 let _ = workspace;
                 #[cfg(feature = "dkr-static-closure-probe")]
                 let reconstruct_index = if !is_marlin && !is_awq {
-                    let idx = g_idx.as_ref().ok_or_else(|| candle_core::Error::msg("GPTQ missing group index/permutation"))?;
-                    let zeros = qzeros.as_ref().ok_or_else(|| candle_core::Error::msg("GPTQ missing packed zeros"))?;
-                    Some(ReconstructionIndex::admit(&q_weight,zeros,&scales,idx,bits,use_exllama)?)
-                } else { None };
+                    let idx = g_idx.as_ref().ok_or_else(|| {
+                        candle_core::Error::msg("GPTQ missing group index/permutation")
+                    })?;
+                    let zeros = qzeros
+                        .as_ref()
+                        .ok_or_else(|| candle_core::Error::msg("GPTQ missing packed zeros"))?;
+                    Some(ReconstructionIndex::admit(
+                        &q_weight,
+                        zeros,
+                        &scales,
+                        idx,
+                        bits,
+                        use_exllama,
+                    )?)
+                } else {
+                    None
+                };
                 #[cfg(not(feature = "dkr-static-closure-probe"))]
                 if workspace.is_none() {
                     let dev = get_cuda_device(&q_weight)?;
@@ -423,14 +475,22 @@ impl QuantMethod for GptqLayer {
 
     fn forward_raw(&self, a: &Tensor) -> Result<Tensor> {
         // https://github.com/vllm-project/vllm/blob/ba991d5c84adbc0685075af88333c688ddb06011/vllm/model_executor/layers/quantization/gptq.py#L200
-        if a.rank()==0{candle_core::bail!("GPTQ scalar activation")}
+        if a.rank() == 0 {
+            candle_core::bail!("GPTQ scalar activation")
+        }
         #[cfg(feature = "dkr-static-closure-probe")]
-        if let Some(plan)=&self.marlin_admission{
-            let mut shape=a.dims().to_vec();
-            *shape.last_mut().unwrap()=self.scales.dim(1)?;
-            let x=a.reshape(((),a.dim(D::Minus1)?))?;
-            let out=plan.forward(&x,&self.q_weight,&self.scales,self.qzeros.as_ref())?.reshape(shape)?;
-            return if let Some(bias)=&self.bias{out.broadcast_add(bias)}else{Ok(out)};
+        if let Some(plan) = &self.marlin_admission {
+            let mut shape = a.dims().to_vec();
+            *shape.last_mut().unwrap() = self.scales.dim(1)?;
+            let x = a.reshape(((), a.dim(D::Minus1)?))?;
+            let out = plan
+                .forward(&x, &self.q_weight, &self.scales, self.qzeros.as_ref())?
+                .reshape(shape)?;
+            return if let Some(bias) = &self.bias {
+                out.broadcast_add(bias)
+            } else {
+                Ok(out)
+            };
         }
         let out_shape = Shape::from_dims(
             &[
@@ -476,7 +536,9 @@ impl QuantMethod for GptqLayer {
 
     fn quantized_act_type(&self) -> Option<DType> {
         #[cfg(feature = "dkr-static-closure-probe")]
-        if self.marlin_admission.is_some(){return Some(self.scales.dtype())}
+        if self.marlin_admission.is_some() {
+            return Some(self.scales.dtype());
+        }
         Some(DType::F16)
     }
 
@@ -495,9 +557,14 @@ impl QuantMethod for GptqLayer {
             self.q_weight.dim(0)?.saturating_mul(pack),
         ];
         #[cfg(feature = "dkr-static-closure-probe")]
-        let shape=if self.is_marlin{
-            vec![self.scales.dim(1)?,crate::typed_quant_launch::mul(self.q_weight.dim(0)?,16)?]
-        }else{shape};
+        let shape = if self.is_marlin {
+            vec![
+                self.scales.dim(1)?,
+                crate::typed_quant_launch::mul(self.q_weight.dim(0)?, 16)?,
+            ]
+        } else {
+            shape
+        };
         Ok(crate::plan_weight_isq(
             self.scales.dtype(),
             self.scales.device().clone(),
@@ -549,14 +616,22 @@ pub fn gptq_linear(
 
     let is_awq = *is_awq;
     #[cfg(feature = "dkr-static-closure-probe")]
-    let marlin_format=checkpoint_format.as_ref().is_some_and(|fmt|fmt=="marlin");
+    let marlin_format = checkpoint_format
+        .as_ref()
+        .is_some_and(|fmt| fmt == "marlin");
     #[cfg(feature = "dkr-static-closure-probe")]
-    let mut required=if marlin_format{vec!["B","s"]}else{vec!["qweight","qzeros","scales"]};
+    let mut required = if marlin_format {
+        vec!["B", "s"]
+    } else {
+        vec!["qweight", "qzeros", "scales"]
+    };
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     let mut required = vec!["qweight", "qzeros", "scales"];
     if !is_awq {
         #[cfg(feature = "dkr-static-closure-probe")]
-        if !marlin_format{required.push("g_idx");}
+        if !marlin_format {
+            required.push("g_idx");
+        }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         required.push("g_idx");
     }
@@ -581,24 +656,43 @@ pub fn gptq_linear(
     }
 
     #[cfg(feature = "dkr-static-closure-probe")]
-    if !matches!(*bits,2|3|4|8) || *group_size==0 || in_dim % *group_size != 0 {
+    if !matches!(*bits, 2 | 3 | 4 | 8) || *group_size == 0 || in_dim % *group_size != 0 {
         candle_core::bail!("GPTQ unsupported bit width or incomplete group geometry");
     }
     #[cfg(feature = "dkr-static-closure-probe")]
-    let marlin_compatible={
-        let available=*bits==MARLIN_BITS&&marlin_dynamic::candidates(vb.device(),in_dim,out_dim,in_dim / group_size,DType::F16,is_awq)?.is_some();
-        let available=available&&(marlin_format||marlin_dynamic::repack_available(vb.device(),is_awq)?);
-        if (marlin_format||is_awq)&&!available{candle_core::bail!("Marlin checkpoint has no admitted catalog geometry")}
-        if marlin_format&&is_awq{candle_core::bail!("Prepacked AWQ without explicit Marlin zero layout is unsupported")}
+    let marlin_compatible = {
+        let available = *bits == MARLIN_BITS
+            && marlin_dynamic::candidates(
+                vb.device(),
+                in_dim,
+                out_dim,
+                in_dim / group_size,
+                DType::F16,
+                is_awq,
+            )?
+            .is_some();
+        let available =
+            available && (marlin_format || marlin_dynamic::repack_available(vb.device(), is_awq)?);
+        if (marlin_format || is_awq) && !available {
+            candle_core::bail!("Marlin checkpoint has no admitted catalog geometry")
+        }
+        if marlin_format && is_awq {
+            candle_core::bail!("Prepacked AWQ without explicit Marlin zero layout is unsupported")
+        }
         available
     };
     // Standard three-bit GPTQ packs 32 values in three words, not 10 values per word.
     #[cfg(feature = "dkr-static-closure-probe")]
-    let (packed_k,packed_n) = if *bits==3 && !is_awq && !marlin_format {
-        (reconstruct_dynamic::packed_words(in_dim,3)?, reconstruct_dynamic::packed_words(out_dim,3)?)
-    } else { (in_dim/pack_factor!(bits),out_dim/pack_factor!(bits)) };
+    let (packed_k, packed_n) = if *bits == 3 && !is_awq && !marlin_format {
+        (
+            reconstruct_dynamic::packed_words(in_dim, 3)?,
+            reconstruct_dynamic::packed_words(out_dim, 3)?,
+        )
+    } else {
+        (in_dim / pack_factor!(bits), out_dim / pack_factor!(bits))
+    };
     #[cfg(not(feature = "dkr-static-closure-probe"))]
-    let (packed_k,packed_n) = (in_dim/pack_factor!(bits),out_dim/pack_factor!(bits));
+    let (packed_k, packed_n) = (in_dim / pack_factor!(bits), out_dim / pack_factor!(bits));
     let qw_shape = if !is_awq {
         //quantized gptq (k/pack_factor, n) format
         (
@@ -700,19 +794,29 @@ pub fn gptq_linear(
             let g_idx =
                 vb.get_with_hints_dtype((in_dim,), "g_idx", Default::default(), DType::I32)?;
             #[cfg(not(feature = "dkr-static-closure-probe"))]
-            let perm = Some(g_idx
-                .to_device(&Device::Cpu)?
-                .arg_sort_last_dim(true)?
-                .to_device(g_idx.device())?);
+            let perm = Some(
+                g_idx
+                    .to_device(&Device::Cpu)?
+                    .arg_sort_last_dim(true)?
+                    .to_device(g_idx.device())?,
+            );
             #[cfg(feature = "dkr-static-closure-probe")]
-            let perm:Option<Tensor>=None;
+            let perm: Option<Tensor> = None;
             (Some(g_idx), perm)
         };
 
         #[cfg(feature = "dkr-static-closure-probe")]
-        let marlin_compatible=marlin_compatible&&(is_awq||marlin_dynamic::raw_gptq_eligible(
-            &qzeros,g_idx.as_ref().ok_or_else(||candle_core::Error::msg("GPTQ index missing"))?,
-            in_dim,out_dim,scale_and_zero_size)?);
+        let marlin_compatible = marlin_compatible
+            && (is_awq
+                || marlin_dynamic::raw_gptq_eligible(
+                    &qzeros,
+                    g_idx
+                        .as_ref()
+                        .ok_or_else(|| candle_core::Error::msg("GPTQ index missing"))?,
+                    in_dim,
+                    out_dim,
+                    scale_and_zero_size,
+                )?);
         // Repack to marlin format
         let qweight = if marlin_compatible {
             marlin_weight_repack(&qweight, &perm, in_dim, *bits as i32, is_awq)?
@@ -732,13 +836,26 @@ pub fn gptq_linear(
             None
         };
         #[cfg(feature = "dkr-static-closure-probe")]
-        let workspace=None;
+        let workspace = None;
         #[cfg(feature = "dkr-static-closure-probe")]
-        let (g_idx,qzeros)=if marlin_compatible{
-            (None,if is_awq{Some(marlin_dynamic::convert_awq_zeros(&qzeros,scale_and_zero_size,out_dim)?)}else{None})
-        }else{(g_idx,Some(qzeros))};
+        let (g_idx, qzeros) = if marlin_compatible {
+            (
+                None,
+                if is_awq {
+                    Some(marlin_dynamic::convert_awq_zeros(
+                        &qzeros,
+                        scale_and_zero_size,
+                        out_dim,
+                    )?)
+                } else {
+                    None
+                },
+            )
+        } else {
+            (g_idx, Some(qzeros))
+        };
         #[cfg(not(feature = "dkr-static-closure-probe"))]
-        let qzeros=Some(qzeros);
+        let qzeros = Some(qzeros);
 
         QuantMethodConfig::GptqAwq {
             bits: *bits as i32,

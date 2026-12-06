@@ -44,7 +44,9 @@ fn prepare(key: LogitsPlanKey, device: &Device) -> Result<PrevalidatedLaunchPlan
             vec![
                 tensor(ElementType::F32, n),
                 tensor(ElementType::F32, n),
-                Argument::Scalar { dtype: ElementType::U32 },
+                Argument::Scalar {
+                    dtype: ElementType::U32,
+                },
             ],
             key.vocab,
         ),
@@ -54,11 +56,21 @@ fn prepare(key: LogitsPlanKey, device: &Device) -> Result<PrevalidatedLaunchPlan
                 tensor(ElementType::F32, n),
                 tensor(ElementType::U32, entries),
                 tensor(ElementType::F32, entries),
-                Argument::Scalar { dtype: ElementType::U32 },
-                Argument::Scalar { dtype: ElementType::U32 },
-                Argument::Scalar { dtype: ElementType::F32 },
-                Argument::Scalar { dtype: ElementType::F32 },
-                Argument::Scalar { dtype: ElementType::F32 },
+                Argument::Scalar {
+                    dtype: ElementType::U32,
+                },
+                Argument::Scalar {
+                    dtype: ElementType::U32,
+                },
+                Argument::Scalar {
+                    dtype: ElementType::F32,
+                },
+                Argument::Scalar {
+                    dtype: ElementType::F32,
+                },
+                Argument::Scalar {
+                    dtype: ElementType::F32,
+                },
             ],
             key.entries,
         ),
@@ -68,8 +80,12 @@ fn prepare(key: LogitsPlanKey, device: &Device) -> Result<PrevalidatedLaunchPlan
                 tensor(ElementType::F32, n),
                 tensor(ElementType::U32, entries),
                 tensor(ElementType::F32, entries),
-                Argument::Scalar { dtype: ElementType::U32 },
-                Argument::Scalar { dtype: ElementType::U32 },
+                Argument::Scalar {
+                    dtype: ElementType::U32,
+                },
+                Argument::Scalar {
+                    dtype: ElementType::U32,
+                },
             ],
             key.entries,
         ),
@@ -107,11 +123,19 @@ pub(crate) fn with_logits_plans(
     }
     THREAD_LAUNCH_PLANS.with(|hot| {
         let mut cache = hot.borrow_mut();
-        let copy_key = LogitsPlanKey { step: LogitsStep::Copy, vocab, entries: 0 };
+        let copy_key = LogitsPlanKey {
+            step: LogitsStep::Copy,
+            vocab,
+            entries: 0,
+        };
         cache.with_plan(copy_key, device, || prepare(copy_key, device), launch_copy)?;
         if entries != 0 {
             let key = LogitsPlanKey {
-                step: if is_bias { LogitsStep::Bias } else { LogitsStep::Penalties },
+                step: if is_bias {
+                    LogitsStep::Bias
+                } else {
+                    LogitsStep::Penalties
+                },
                 vocab,
                 entries,
             };
@@ -134,9 +158,8 @@ mod tests {
         let input = Tensor::from_vec(vec![1.0f32, -2.0, 3.0, 0.5], 4, &device)?;
         let ids = Tensor::from_vec(vec![0u32, 2], 2, &device)?;
         let counts = Tensor::from_vec(vec![2.0f32, 1.0], 2, &device)?;
-        let output = crate::ops::cuda_apply_sparse_penalties_f32(
-            &input, &ids, &counts, 0.1, 0.2, 1.1,
-        )?;
+        let output =
+            crate::ops::cuda_apply_sparse_penalties_f32(&input, &ids, &counts, 0.1, 0.2, 1.1)?;
         let expected = [0.6f32 / 1.1, -2.0, 2.7 / 1.1, 0.5];
         for (got, want) in output.to_vec1::<f32>()?.iter().zip(expected) {
             assert!((*got - want).abs() <= 1e-5, "{got} != {want}");

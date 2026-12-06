@@ -293,8 +293,18 @@ impl CustomOp3 for DequantizeOp {
         code_s: &candle_core::CudaStorage,
         code_l: &candle_core::Layout,
     ) -> Result<(candle_core::CudaStorage, Shape)> {
-        super::dynamic::dequantize(input_s,input_l,absmax_s,absmax_l,code_s,code_l,
-            &self.shape,self.blocksize,self.quant_ty,self.out_ty.into())
+        super::dynamic::dequantize(
+            input_s,
+            input_l,
+            absmax_s,
+            absmax_l,
+            code_s,
+            code_l,
+            &self.shape,
+            self.blocksize,
+            self.quant_ty,
+            self.out_ty.into(),
+        )
     }
 
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]

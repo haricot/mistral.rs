@@ -7,23 +7,23 @@ use mistralrs_quant::QuantizedActivation;
 use mistralrs_quant::{ActivationQuantizationScheme, ActivationScaleLayout};
 
 #[cfg(feature = "dkr-static-closure-probe")]
-#[path = "gdn_recurrence_dynamic.rs"]
-mod recurrence_dynamic;
+#[path = "gdn_checkpoint_dynamic.rs"]
+mod checkpoint_dynamic;
+#[cfg(feature = "dkr-static-closure-probe")]
+#[path = "gdn_decode_dynamic.rs"]
+mod decode_dynamic;
 #[cfg(feature = "dkr-static-closure-probe")]
 #[path = "gdn_preparation_dynamic.rs"]
 mod preparation_dynamic;
 #[cfg(feature = "dkr-static-closure-probe")]
-#[path = "gdn_transaction_dynamic.rs"]
-mod transaction_dynamic;
-#[cfg(feature = "dkr-static-closure-probe")]
-#[path = "gdn_checkpoint_dynamic.rs"]
-mod checkpoint_dynamic;
+#[path = "gdn_recurrence_dynamic.rs"]
+mod recurrence_dynamic;
 #[cfg(feature = "dkr-static-closure-probe")]
 #[path = "gdn_speculative_dynamic.rs"]
 mod speculative_dynamic;
 #[cfg(feature = "dkr-static-closure-probe")]
-#[path = "gdn_decode_dynamic.rs"]
-mod decode_dynamic;
+#[path = "gdn_transaction_dynamic.rs"]
+mod transaction_dynamic;
 
 pub(crate) use super::abi::{
     GDN_CHANNEL_BLOCK_SIZE, GDN_DEFERRED_STATE_DEPTH, GDN_SPEC_CHECKPOINT_MAX_CONV_WIDTH,
@@ -1004,12 +1004,27 @@ pub(crate) fn try_gdn_packed_to_padded_cuda(
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use preparation_dynamic as p;
-            let dt=p::dt(source.dtype())?;
-            unsafe{p::launch(source.device(),"gdn.ragged.pack.v1",
-                &[(source_ptr,p::span(source_layout)?,dt),(output_ptr,output_elements,dt),
-                  (seqlens_ptr,cu_seqlens.elem_count(),p::E::U32)],
-                &[p::S::U64(output_elements as u64),p::n(padded_len)?,p::n(width)?,p::stride(token_stride)?,p::S::F32(padding_value)],
-                p::grid(p::blocks(output_elements),1)?,[256,1,1])?;}
+            let dt = p::dt(source.dtype())?;
+            unsafe {
+                p::launch(
+                    source.device(),
+                    "gdn.ragged.pack.v1",
+                    &[
+                        (source_ptr, p::span(source_layout)?, dt),
+                        (output_ptr, output_elements, dt),
+                        (seqlens_ptr, cu_seqlens.elem_count(), p::E::U32),
+                    ],
+                    &[
+                        p::S::U64(output_elements as u64),
+                        p::n(padded_len)?,
+                        p::n(width)?,
+                        p::stride(token_stride)?,
+                        p::S::F32(padding_value),
+                    ],
+                    p::grid(p::blocks(output_elements), 1)?,
+                    [256, 1, 1],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -1139,13 +1154,28 @@ pub(crate) fn try_gdn_padded_to_packed_cuda(
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use preparation_dynamic as p;
-            let dt=p::dt(source.dtype())?;
-            let row_elements=p::mul(padded_len,width)?;
-            unsafe{p::launch(source.device(),"gdn.ragged.unpack.v1",
-                &[(source_ptr,p::span(source_layout)?,dt),(output_ptr,output_elements,dt),
-                  (seqlens_ptr,cu_seqlens.elem_count(),p::E::U32)],
-                &[p::n(width)?,p::stride(batch_stride)?,p::stride(token_stride)?,p::stride(feature_stride)?,p::n(feature_inner_width)?],
-                p::grid(batch_size,p::blocks(row_elements))?,[256,1,1])?;}
+            let dt = p::dt(source.dtype())?;
+            let row_elements = p::mul(padded_len, width)?;
+            unsafe {
+                p::launch(
+                    source.device(),
+                    "gdn.ragged.unpack.v1",
+                    &[
+                        (source_ptr, p::span(source_layout)?, dt),
+                        (output_ptr, output_elements, dt),
+                        (seqlens_ptr, cu_seqlens.elem_count(), p::E::U32),
+                    ],
+                    &[
+                        p::n(width)?,
+                        p::stride(batch_stride)?,
+                        p::stride(token_stride)?,
+                        p::stride(feature_stride)?,
+                        p::n(feature_inner_width)?,
+                    ],
+                    p::grid(batch_size, p::blocks(row_elements))?,
+                    [256, 1, 1],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -1262,13 +1292,29 @@ pub(crate) fn try_gdn_extract_ragged_conv_state_cuda(
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use preparation_dynamic as p;
-            let dt=p::dt(padded_input.dtype())?;
-            unsafe{p::launch(padded_input.device(),"gdn.ragged.extract.v1",
-                &[(input_ptr,p::span(input_layout)?,dt),(state_ptr,initial_state.elem_count(),dt),
-                  (output_ptr,output_elements,dt),(seqlens_ptr,cu_seqlens.elem_count(),p::E::U32)],
-                &[p::S::U64(output_elements as u64),p::n(padded_len)?,p::n(channels)?,p::n(state_width)?,
-                  p::stride(input_batch_stride)?,p::stride(input_token_stride)?],
-                p::grid(p::blocks(output_elements),1)?,[256,1,1])?;}
+            let dt = p::dt(padded_input.dtype())?;
+            unsafe {
+                p::launch(
+                    padded_input.device(),
+                    "gdn.ragged.extract.v1",
+                    &[
+                        (input_ptr, p::span(input_layout)?, dt),
+                        (state_ptr, initial_state.elem_count(), dt),
+                        (output_ptr, output_elements, dt),
+                        (seqlens_ptr, cu_seqlens.elem_count(), p::E::U32),
+                    ],
+                    &[
+                        p::S::U64(output_elements as u64),
+                        p::n(padded_len)?,
+                        p::n(channels)?,
+                        p::n(state_width)?,
+                        p::stride(input_batch_stride)?,
+                        p::stride(input_token_stride)?,
+                    ],
+                    p::grid(p::blocks(output_elements), 1)?,
+                    [256, 1, 1],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -1871,11 +1917,15 @@ pub fn causal_conv1d_cuda(
     is_update: bool,
     slots: GdnStateSlots<'_>,
 ) -> Result<(Tensor, Tensor)> {
-    let conv_state = if matches!(slots,GdnStateSlots::Pooled(_)) {
-        if !conv_state.is_contiguous() { candle_core::bail!("pooled conv state must be contiguous"); }
+    let conv_state = if matches!(slots, GdnStateSlots::Pooled(_)) {
+        if !conv_state.is_contiguous() {
+            candle_core::bail!("pooled conv state must be contiguous");
+        }
         conv_state.clone()
-    } else { conv_state.contiguous()? };
-    recurrence_dynamic::convolution(x,weight,&conv_state,kernel_size,is_update,slots)
+    } else {
+        conv_state.contiguous()?
+    };
+    recurrence_dynamic::convolution(x, weight, &conv_state, kernel_size, is_update, slots)
 }
 #[cfg(feature = "cuda")]
 #[allow(clippy::too_many_arguments)]
@@ -2005,21 +2055,40 @@ pub fn prepare_recurrence_inputs_cuda_typed(
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use preparation_dynamic as p;
-            if batch_size==0||seq_len==0||num_k_heads==0||num_v_heads==0||head_k_dim==0||head_v_dim==0||num_v_heads%num_k_heads!=0{
+            if batch_size == 0
+                || seq_len == 0
+                || num_k_heads == 0
+                || num_v_heads == 0
+                || head_k_dim == 0
+                || head_v_dim == 0
+                || num_v_heads % num_k_heads != 0
+            {
                 candle::bail!("invalid GDN prepare dimensions");
             }
-            let tokens=p::mul(batch_size,seq_len)?;
-            let k_width=p::mul(num_k_heads,head_k_dim)?;
-            let v_width=p::mul(num_v_heads,head_v_dim)?;
-            let conv=p::mul(k_width,2)?.checked_add(v_width).ok_or_else(||candle::Error::msg("GDN prepare width overflow"))?;
+            let tokens = p::mul(batch_size, seq_len)?;
+            let k_width = p::mul(num_k_heads, head_k_dim)?;
+            let v_width = p::mul(num_v_heads, head_v_dim)?;
+            let conv = p::mul(k_width, 2)?
+                .checked_add(v_width)
+                .ok_or_else(|| candle::Error::msg("GDN prepare width overflow"))?;
             p::n(conv)?;
-            let heads=p::mul(tokens,num_v_heads)?;
+            let heads = p::mul(tokens, num_v_heads)?;
             p::n(heads)?;
-            let padded=p::mul(p::mul(batch_size,num_v_heads)?,token_stride)?;
-            p::mul(padded,head_k_dim)?;p::mul(padded,head_v_dim)?;
-            for (t,count,dt) in [(mixed_qkv,p::mul(tokens,conv)?,mixed_qkv.dtype()),(b,heads,mixed_qkv.dtype()),(a,heads,mixed_qkv.dtype()),
-                (a_log,num_v_heads,DType::F32),(dt_bias,num_v_heads,DType::F32)]{
-                if !t.is_contiguous()||t.elem_count()!=count||t.dtype()!=dt||!t.device().same_device(mixed_qkv.device()){
+            let padded = p::mul(p::mul(batch_size, num_v_heads)?, token_stride)?;
+            p::mul(padded, head_k_dim)?;
+            p::mul(padded, head_v_dim)?;
+            for (t, count, dt) in [
+                (mixed_qkv, p::mul(tokens, conv)?, mixed_qkv.dtype()),
+                (b, heads, mixed_qkv.dtype()),
+                (a, heads, mixed_qkv.dtype()),
+                (a_log, num_v_heads, DType::F32),
+                (dt_bias, num_v_heads, DType::F32),
+            ] {
+                if !t.is_contiguous()
+                    || t.elem_count() != count
+                    || t.dtype() != dt
+                    || !t.device().same_device(mixed_qkv.device())
+                {
                     candle::bail!("GDN prepare tensor geometry mismatch");
                 }
             }
@@ -2050,33 +2119,53 @@ pub fn prepare_recurrence_inputs_cuda_typed(
                 let mut v_buf = alloc_rows!($out, bh * token_stride * head_v_dim);
                 #[cfg(feature = "dkr-static-closure-probe")]
                 {
-                    use preparation_dynamic as p;
                     use candle::cuda_backend::cudarc::driver::DevicePtrMut;
-                    let stream=dev.cuda_stream();
-                    let dt=p::dt(mixed_qkv.dtype())?;
-                    let out=p::dt(output_dtype)?;
-                    let (mp,_mg)=mixed_s.device_ptr(&stream);
-                    let (bp,_bg)=b_s.device_ptr(&stream);
-                    let (ap,_ag)=a_s.device_ptr(&stream);
-                    let (lp,_lg)=alog_s.device_ptr(&stream);
-                    let (dp,_dg)=dtb_s.device_ptr(&stream);
-                    let (qp,_qg)=q_buf.device_ptr_mut(&stream);
-                    let (kp,_kg)=k_buf.device_ptr_mut(&stream);
-                    let (vp,_vg)=v_buf.device_ptr_mut(&stream);
-                    let (gp,_gg)=g_buf.device_ptr_mut(&stream);
-                    let (betap,_betag)=beta_buf.device_ptr_mut(&stream);
-                    let size=std::mem::size_of::<T>();
-                    let gcount=p::mul(bh,token_stride)?;
-                    unsafe{p::launch(mixed_qkv.device(),"gdn.prepare.v1",
-                        &[(p::shifted(mp,mixed_l,size)?,mixed_qkv.elem_count(),dt),
-                          (p::shifted(bp,b_l,size)?,b.elem_count(),dt),(p::shifted(ap,a_l,size)?,a.elem_count(),dt),
-                          (p::shifted(lp,alog_l,4)?,a_log.elem_count(),p::E::F32),
-                          (p::shifted(dp,dtb_l,4)?,dt_bias.elem_count(),p::E::F32),
-                          (qp,p::mul(gcount,head_k_dim)?,out),(kp,p::mul(gcount,head_k_dim)?,out),
-                          (vp,p::mul(gcount,head_v_dim)?,out),(gp,gcount,p::E::F32),(betap,gcount,p::E::F32)],
-                        &[p::n(batch_size)?,p::n(seq_len)?,p::n(token_stride)?,p::n(num_k_heads)?,p::n(num_v_heads)?,
-                          p::n(head_k_dim)?,p::n(head_v_dim)?,p::S::I32(i32::from(tiled_v_heads))],
-                        p::grid(p::mul(bh,seq_len)?,1)?,[256,1,1])?;}
+                    use preparation_dynamic as p;
+                    let stream = dev.cuda_stream();
+                    let dt = p::dt(mixed_qkv.dtype())?;
+                    let out = p::dt(output_dtype)?;
+                    let (mp, _mg) = mixed_s.device_ptr(&stream);
+                    let (bp, _bg) = b_s.device_ptr(&stream);
+                    let (ap, _ag) = a_s.device_ptr(&stream);
+                    let (lp, _lg) = alog_s.device_ptr(&stream);
+                    let (dp, _dg) = dtb_s.device_ptr(&stream);
+                    let (qp, _qg) = q_buf.device_ptr_mut(&stream);
+                    let (kp, _kg) = k_buf.device_ptr_mut(&stream);
+                    let (vp, _vg) = v_buf.device_ptr_mut(&stream);
+                    let (gp, _gg) = g_buf.device_ptr_mut(&stream);
+                    let (betap, _betag) = beta_buf.device_ptr_mut(&stream);
+                    let size = std::mem::size_of::<T>();
+                    let gcount = p::mul(bh, token_stride)?;
+                    unsafe {
+                        p::launch(
+                            mixed_qkv.device(),
+                            "gdn.prepare.v1",
+                            &[
+                                (p::shifted(mp, mixed_l, size)?, mixed_qkv.elem_count(), dt),
+                                (p::shifted(bp, b_l, size)?, b.elem_count(), dt),
+                                (p::shifted(ap, a_l, size)?, a.elem_count(), dt),
+                                (p::shifted(lp, alog_l, 4)?, a_log.elem_count(), p::E::F32),
+                                (p::shifted(dp, dtb_l, 4)?, dt_bias.elem_count(), p::E::F32),
+                                (qp, p::mul(gcount, head_k_dim)?, out),
+                                (kp, p::mul(gcount, head_k_dim)?, out),
+                                (vp, p::mul(gcount, head_v_dim)?, out),
+                                (gp, gcount, p::E::F32),
+                                (betap, gcount, p::E::F32),
+                            ],
+                            &[
+                                p::n(batch_size)?,
+                                p::n(seq_len)?,
+                                p::n(token_stride)?,
+                                p::n(num_k_heads)?,
+                                p::n(num_v_heads)?,
+                                p::n(head_k_dim)?,
+                                p::n(head_v_dim)?,
+                                p::S::I32(i32::from(tiled_v_heads)),
+                            ],
+                            p::grid(p::mul(bh, seq_len)?, 1)?,
+                            [256, 1, 1],
+                        )?;
+                    }
                 }
                 #[cfg(not(feature = "dkr-static-closure-probe"))]
                 crate::cuda::check_launch("gdn_prepare_recurrence", unsafe {
@@ -2584,12 +2673,15 @@ fn flashinfer_sm90_prefill(launch: FusedPrefillRecurrence<'_>) -> Result<FusedPr
 #[cfg(feature = "dkr-static-closure-probe")]
 fn validate_closure_prefill_request(requested: Option<GdnPrefillKernel>) -> Result<()> {
     match requested {
-        Some(GdnPrefillKernel::Mma | GdnPrefillKernel::MmaFused) =>
-            candle_core::bail!("GDN MMA prefill provider is excluded by dkr-static-closure-probe"),
-        Some(GdnPrefillKernel::FlashInferSm90) =>
-            candle_core::bail!("FlashInfer GDN SM90 prefill provider is excluded by dkr-static-closure-probe"),
-        Some(GdnPrefillKernel::Cutile) =>
-            candle_core::bail!("cuTile GDN prefill provider is excluded by dkr-static-closure-probe"),
+        Some(GdnPrefillKernel::Mma | GdnPrefillKernel::MmaFused) => {
+            candle_core::bail!("GDN MMA prefill provider is excluded by dkr-static-closure-probe")
+        }
+        Some(GdnPrefillKernel::FlashInferSm90) => candle_core::bail!(
+            "FlashInfer GDN SM90 prefill provider is excluded by dkr-static-closure-probe"
+        ),
+        Some(GdnPrefillKernel::Cutile) => candle_core::bail!(
+            "cuTile GDN prefill provider is excluded by dkr-static-closure-probe"
+        ),
         _ => Ok(()),
     }
 }
@@ -2599,10 +2691,22 @@ fn validate_closure_prefill_request(requested: Option<GdnPrefillKernel>) -> Resu
 fn dkr_gdn_provider_closure_policy() {
     for name in ["mma", "mma-fused", "flashinfer-sm90", "cutile"] {
         let requested = parse_prefill_kernel(name).unwrap();
-        let error = validate_closure_prefill_request(requested).unwrap_err().to_string();
-        assert!(error.contains("excluded by dkr-static-closure-probe"), "{name}: {error}");
+        let error = validate_closure_prefill_request(requested)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("excluded by dkr-static-closure-probe"),
+            "{name}: {error}"
+        );
     }
-    for name in ["auto", "vmajor1", "vmajor2", "vmajor4", "vmajor8", "legacy-chunked"] {
+    for name in [
+        "auto",
+        "vmajor1",
+        "vmajor2",
+        "vmajor4",
+        "vmajor8",
+        "legacy-chunked",
+    ] {
         validate_closure_prefill_request(parse_prefill_kernel(name).unwrap()).unwrap();
     }
 }
@@ -2648,7 +2752,8 @@ pub fn try_fused_vmajor_prefill_recurrence_cuda(
         }
         if requested.is_none() && launch.batch_size == 1 {
             let (_, seq_len, _) = launch.mixed_qkv.dims3()?;
-            let properties = gdn_cuda_device_properties(launch.mixed_qkv.device().as_cuda_device()?)?;
+            let properties =
+                gdn_cuda_device_properties(launch.mixed_qkv.device().as_cuda_device()?)?;
             // Whole-head blocks need enough independent heads to occupy the GPU.
             if seq_len >= GDN_MMA_AUTO_MIN_SEQ_LEN
                 && properties.compute_major == GDN_MMA_AUTO_COMPUTE_MAJOR
@@ -3436,12 +3541,24 @@ pub fn speculative_state_commit_cuda(commit: GdnSpeculativeStateCommit<'_>) -> R
             state_layout,
         } = commit;
         let (batch_size, seq_len, conv_dim) = mixed_qkv.dims3()?;
-        if batch_size==0||seq_len==0||num_k_heads==0||num_v_heads==0||num_v_heads%num_k_heads!=0||head_v_dim==0{
+        if batch_size == 0
+            || seq_len == 0
+            || num_k_heads == 0
+            || num_v_heads == 0
+            || num_v_heads % num_k_heads != 0
+            || head_v_dim == 0
+        {
             candle::bail!("invalid GDN speculative commit dimensions");
         }
-        let expected_conv_dim = num_k_heads.checked_mul(head_k_dim).and_then(|v|v.checked_mul(2))
-            .and_then(|v|num_v_heads.checked_mul(head_v_dim).and_then(|w|v.checked_add(w)))
-            .ok_or_else(||candle::Error::msg("GDN speculative commit width overflow"))?;
+        let expected_conv_dim = num_k_heads
+            .checked_mul(head_k_dim)
+            .and_then(|v| v.checked_mul(2))
+            .and_then(|v| {
+                num_v_heads
+                    .checked_mul(head_v_dim)
+                    .and_then(|w| v.checked_add(w))
+            })
+            .ok_or_else(|| candle::Error::msg("GDN speculative commit width overflow"))?;
         if conv_dim != expected_conv_dim {
             candle::bail!(
                 "GDN speculative commit has conv dim {conv_dim}, expected {expected_conv_dim}"
@@ -3478,8 +3595,11 @@ pub fn speculative_state_commit_cuda(commit: GdnSpeculativeStateCommit<'_>) -> R
         {
             candle::bail!("GDN speculative commit activation tensors must share one dtype");
         }
-        let expected_state_elements = batch_size.checked_mul(num_v_heads).and_then(|v|v.checked_mul(head_k_dim))
-            .and_then(|v|v.checked_mul(head_v_dim)).ok_or_else(||candle::Error::msg("GDN speculative state size overflow"))?;
+        let expected_state_elements = batch_size
+            .checked_mul(num_v_heads)
+            .and_then(|v| v.checked_mul(head_k_dim))
+            .and_then(|v| v.checked_mul(head_v_dim))
+            .ok_or_else(|| candle::Error::msg("GDN speculative state size overflow"))?;
         if initial_recurrent_state.elem_count() != expected_state_elements {
             candle::bail!("GDN speculative commit recurrent state has an incompatible shape");
         }
@@ -3510,79 +3630,96 @@ pub fn speculative_state_commit_cuda(commit: GdnSpeculativeStateCommit<'_>) -> R
 
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            checkpoint_dynamic::commit::<T>(&mixed_qkv,&convolved_qkv,&b,&a,&initial_conv_state,&initial_recurrent_state,
-                &a_log,&dt_bias,conv_state_pool,recurrent_state_pool,keep_rows,slot_indices,
-                num_k_heads,num_v_heads,head_k_dim,head_v_dim,tiled_v_heads,value_major)
+            checkpoint_dynamic::commit::<T>(
+                &mixed_qkv,
+                &convolved_qkv,
+                &b,
+                &a,
+                &initial_conv_state,
+                &initial_recurrent_state,
+                &a_log,
+                &dt_bias,
+                conv_state_pool,
+                recurrent_state_pool,
+                keep_rows,
+                slot_indices,
+                num_k_heads,
+                num_v_heads,
+                head_k_dim,
+                head_v_dim,
+                tiled_v_heads,
+                value_major,
+            )
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        macro_rules! typed_ptr {
-            ($tensor:expr, $ty:ty, $name:literal) => {{
-                let (storage, layout) = $tensor.storage_and_layout();
-                let storage = match &*storage {
-                    candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
-                    _ => candle::bail!(concat!($name, " must be a CUDA tensor")),
-                };
-                let pointer = storage
-                    .slice(layout.start_offset()..)
-                    .device_ptr(storage.stream())
-                    .0;
-                pointer
-            }};
-        }
+            macro_rules! typed_ptr {
+                ($tensor:expr, $ty:ty, $name:literal) => {{
+                    let (storage, layout) = $tensor.storage_and_layout();
+                    let storage = match &*storage {
+                        candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
+                        _ => candle::bail!(concat!($name, " must be a CUDA tensor")),
+                    };
+                    let pointer = storage
+                        .slice(layout.start_offset()..)
+                        .device_ptr(storage.stream())
+                        .0;
+                    pointer
+                }};
+            }
 
-        let mixed_ptr = typed_ptr!(mixed_qkv, T, "mixed_qkv") as *const c_void;
-        let convolved_ptr = typed_ptr!(convolved_qkv, T, "convolved_qkv") as *const c_void;
-        let b_ptr = typed_ptr!(b, T, "b") as *const c_void;
-        let a_ptr = typed_ptr!(a, T, "a") as *const c_void;
-        let initial_conv_ptr =
-            typed_ptr!(initial_conv_state, T, "initial_conv_state") as *const c_void;
-        let (initial_recurrent_ptr, state_dtype) =
-            cuda_recurrent_state_ptr(&initial_recurrent_state, "initial_recurrent_state")?;
-        let a_log_ptr = typed_ptr!(a_log, f32, "a_log") as *const f32;
-        let dt_bias_ptr = typed_ptr!(dt_bias, f32, "dt_bias") as *const f32;
-        let conv_pool_ptr = typed_ptr!(conv_state_pool, T, "conv_state_pool") as *mut c_void;
-        let (recurrent_pool_ptr, pool_state_dtype) =
-            cuda_recurrent_state_ptr(recurrent_state_pool, "recurrent_state_pool")?;
-        if state_dtype != pool_state_dtype {
-            candle::bail!("GDN speculative commit recurrent state dtype mismatch");
-        }
-        let keep_rows_ptr = typed_ptr!(keep_rows, u32, "keep_rows") as *const u32;
-        let slot_indices_ptr = typed_ptr!(slot_indices, u32, "slot_indices") as *const u32;
-        let dev = mixed_qkv.device().as_cuda_device()?;
-        let stream = dev.cuda_stream().cu_stream() as i64;
+            let mixed_ptr = typed_ptr!(mixed_qkv, T, "mixed_qkv") as *const c_void;
+            let convolved_ptr = typed_ptr!(convolved_qkv, T, "convolved_qkv") as *const c_void;
+            let b_ptr = typed_ptr!(b, T, "b") as *const c_void;
+            let a_ptr = typed_ptr!(a, T, "a") as *const c_void;
+            let initial_conv_ptr =
+                typed_ptr!(initial_conv_state, T, "initial_conv_state") as *const c_void;
+            let (initial_recurrent_ptr, state_dtype) =
+                cuda_recurrent_state_ptr(&initial_recurrent_state, "initial_recurrent_state")?;
+            let a_log_ptr = typed_ptr!(a_log, f32, "a_log") as *const f32;
+            let dt_bias_ptr = typed_ptr!(dt_bias, f32, "dt_bias") as *const f32;
+            let conv_pool_ptr = typed_ptr!(conv_state_pool, T, "conv_state_pool") as *mut c_void;
+            let (recurrent_pool_ptr, pool_state_dtype) =
+                cuda_recurrent_state_ptr(recurrent_state_pool, "recurrent_state_pool")?;
+            if state_dtype != pool_state_dtype {
+                candle::bail!("GDN speculative commit recurrent state dtype mismatch");
+            }
+            let keep_rows_ptr = typed_ptr!(keep_rows, u32, "keep_rows") as *const u32;
+            let slot_indices_ptr = typed_ptr!(slot_indices, u32, "slot_indices") as *const u32;
+            let dev = mixed_qkv.device().as_cuda_device()?;
+            let stream = dev.cuda_stream().cu_stream() as i64;
 
-        crate::cuda::check_launch("gdn_speculative_state_commit", unsafe {
-            crate::cuda::ffi::gdn_speculative_state_commit(
-                &crate::cuda::abi::GdnSpeculativeStateCommitParams {
-                    mixed_qkv: mixed_ptr,
-                    convolved_qkv: convolved_ptr,
-                    b: b_ptr,
-                    a: a_ptr,
-                    initial_conv_state: initial_conv_ptr,
-                    initial_recurrent_state: initial_recurrent_ptr as *const c_void,
-                    a_log: a_log_ptr,
-                    dt_bias: dt_bias_ptr,
-                    conv_state_pool: conv_pool_ptr,
-                    recurrent_state_pool: recurrent_pool_ptr,
-                    keep_rows: keep_rows_ptr,
-                    slot_indices: slot_indices_ptr,
-                    batch_size: batch_size as i32,
-                    seq_len: seq_len as i32,
-                    num_k_heads: num_k_heads as i32,
-                    num_v_heads: num_v_heads as i32,
-                    head_k_dim: head_k_dim as i32,
-                    head_v_dim: head_v_dim as i32,
-                    kernel_size: kernel_size as i32,
-                    tiled_v_heads: i32::from(tiled_v_heads),
-                    value_major: i32::from(value_major),
-                    dtype: dtype_code,
-                    state_dtype,
-                    stream,
-                },
-            )
-        })?;
-        Ok(())
+            crate::cuda::check_launch("gdn_speculative_state_commit", unsafe {
+                crate::cuda::ffi::gdn_speculative_state_commit(
+                    &crate::cuda::abi::GdnSpeculativeStateCommitParams {
+                        mixed_qkv: mixed_ptr,
+                        convolved_qkv: convolved_ptr,
+                        b: b_ptr,
+                        a: a_ptr,
+                        initial_conv_state: initial_conv_ptr,
+                        initial_recurrent_state: initial_recurrent_ptr as *const c_void,
+                        a_log: a_log_ptr,
+                        dt_bias: dt_bias_ptr,
+                        conv_state_pool: conv_pool_ptr,
+                        recurrent_state_pool: recurrent_pool_ptr,
+                        keep_rows: keep_rows_ptr,
+                        slot_indices: slot_indices_ptr,
+                        batch_size: batch_size as i32,
+                        seq_len: seq_len as i32,
+                        num_k_heads: num_k_heads as i32,
+                        num_v_heads: num_v_heads as i32,
+                        head_k_dim: head_k_dim as i32,
+                        head_v_dim: head_v_dim as i32,
+                        kernel_size: kernel_size as i32,
+                        tiled_v_heads: i32::from(tiled_v_heads),
+                        value_major: i32::from(value_major),
+                        dtype: dtype_code,
+                        state_dtype,
+                        stream,
+                    },
+                )
+            })?;
+            Ok(())
         }
     }
 
@@ -3728,125 +3865,133 @@ pub fn speculative_conv_checkpoints_cuda(
 
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            checkpoint_dynamic::conv::<T>(x,weight,state_pool,active_slots,checkpoint_lanes,write_checkpoints,pending)
+            checkpoint_dynamic::conv::<T>(
+                x,
+                weight,
+                state_pool,
+                active_slots,
+                checkpoint_lanes,
+                write_checkpoints,
+                pending,
+            )
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        let dev = x.device().as_cuda_device()?;
-        let (x_storage, x_layout) = x.storage_and_layout();
-        let x_storage = match &*x_storage {
-            candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
-            _ => candle::bail!("GDN speculative convolution input must be CUDA"),
-        };
-        let x_strides = x_layout.stride();
-        let (weight_storage, weight_layout) = weight.storage_and_layout();
-        let weight_storage = match &*weight_storage {
-            candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
-            _ => candle::bail!("GDN speculative convolution weight must be CUDA"),
-        };
-        let (state_storage, state_layout) = state_pool.storage_and_layout();
-        let state_storage = match &*state_storage {
-            candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
-            _ => candle::bail!("GDN speculative convolution state must be CUDA"),
-        };
-        let (slots_storage, slots_layout) = active_slots.storage_and_layout();
-        let slots_storage = match &*slots_storage {
-            candle::Storage::Cuda(storage) => storage.as_cuda_slice::<u32>()?,
-            _ => candle::bail!("GDN speculative convolution slots must be CUDA"),
-        };
-        let output = unsafe { dev.alloc::<T>(batch_size * seq_len * conv_dim) }?;
-        let stream = dev.cuda_stream().cu_stream() as i64;
+            let dev = x.device().as_cuda_device()?;
+            let (x_storage, x_layout) = x.storage_and_layout();
+            let x_storage = match &*x_storage {
+                candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
+                _ => candle::bail!("GDN speculative convolution input must be CUDA"),
+            };
+            let x_strides = x_layout.stride();
+            let (weight_storage, weight_layout) = weight.storage_and_layout();
+            let weight_storage = match &*weight_storage {
+                candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
+                _ => candle::bail!("GDN speculative convolution weight must be CUDA"),
+            };
+            let (state_storage, state_layout) = state_pool.storage_and_layout();
+            let state_storage = match &*state_storage {
+                candle::Storage::Cuda(storage) => storage.as_cuda_slice::<T>()?,
+                _ => candle::bail!("GDN speculative convolution state must be CUDA"),
+            };
+            let (slots_storage, slots_layout) = active_slots.storage_and_layout();
+            let slots_storage = match &*slots_storage {
+                candle::Storage::Cuda(storage) => storage.as_cuda_slice::<u32>()?,
+                _ => candle::bail!("GDN speculative convolution slots must be CUDA"),
+            };
+            let output = unsafe { dev.alloc::<T>(batch_size * seq_len * conv_dim) }?;
+            let stream = dev.cuda_stream().cu_stream() as i64;
 
-        macro_rules! cuda_ptr {
-            ($tensor:expr, $ty:ty, $name:literal) => {{
-                let (storage, layout) = $tensor.storage_and_layout();
-                let storage = match &*storage {
-                    candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
-                    _ => candle::bail!(concat!($name, " must be CUDA")),
-                };
-                let pointer = storage
-                    .slice(layout.start_offset()..)
-                    .device_ptr(storage.stream())
-                    .0;
-                pointer
-            }};
-        }
-        let (
-            pending_conv,
-            pending_keep_rows,
-            pending_epochs,
-            applied_epochs,
-            max_rows,
-            pending_capacity,
-            conv_blocks,
-        ) = if let Some((pending, max_rows, pending_capacity, conv_blocks)) = pending {
-            (
-                cuda_ptr!(pending.conv_input, T, "pending_conv_input") as *mut c_void,
-                cuda_ptr!(pending.keep_rows, u32, "pending_keep_rows") as *const u32,
-                cuda_ptr!(pending.pending_epochs, u32, "pending_epochs") as *const u32,
-                cuda_ptr!(pending.applied_epochs, u32, "conv_applied_epochs") as *mut u32,
+            macro_rules! cuda_ptr {
+                ($tensor:expr, $ty:ty, $name:literal) => {{
+                    let (storage, layout) = $tensor.storage_and_layout();
+                    let storage = match &*storage {
+                        candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
+                        _ => candle::bail!(concat!($name, " must be CUDA")),
+                    };
+                    let pointer = storage
+                        .slice(layout.start_offset()..)
+                        .device_ptr(storage.stream())
+                        .0;
+                    pointer
+                }};
+            }
+            let (
+                pending_conv,
+                pending_keep_rows,
+                pending_epochs,
+                applied_epochs,
                 max_rows,
                 pending_capacity,
                 conv_blocks,
-            )
-        } else {
-            (
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-            )
-        };
+            ) = if let Some((pending, max_rows, pending_capacity, conv_blocks)) = pending {
+                (
+                    cuda_ptr!(pending.conv_input, T, "pending_conv_input") as *mut c_void,
+                    cuda_ptr!(pending.keep_rows, u32, "pending_keep_rows") as *const u32,
+                    cuda_ptr!(pending.pending_epochs, u32, "pending_epochs") as *const u32,
+                    cuda_ptr!(pending.applied_epochs, u32, "conv_applied_epochs") as *mut u32,
+                    max_rows,
+                    pending_capacity,
+                    conv_blocks,
+                )
+            } else {
+                (
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                )
+            };
 
-        crate::cuda::check_launch("gdn_speculative_conv_checkpoints", unsafe {
-            crate::cuda::ffi::gdn_speculative_conv_checkpoints(
-                &crate::cuda::abi::GdnSpeculativeConvCheckpointsParams {
-                    x: x_storage
-                        .slice(x_layout.start_offset()..)
-                        .device_ptr(x_storage.stream())
-                        .0 as *const c_void,
-                    weight: weight_storage
-                        .slice(weight_layout.start_offset()..)
-                        .device_ptr(weight_storage.stream())
-                        .0 as *const c_void,
-                    state_pool: state_storage
-                        .slice(state_layout.start_offset()..)
-                        .device_ptr(state_storage.stream())
-                        .0 as *mut c_void,
-                    output: output.device_ptr(output.stream()).0 as *mut c_void,
-                    active_slots: slots_storage
-                        .slice(slots_layout.start_offset()..)
-                        .device_ptr(slots_storage.stream())
-                        .0 as *const u32,
-                    batch_size: batch_size as i32,
-                    seq_len: seq_len as i32,
-                    conv_dim: conv_dim as i32,
-                    kernel_size: kernel_size as i32,
-                    checkpoint_lanes: checkpoint_lanes as i32,
-                    write_checkpoints: i32::from(write_checkpoints),
-                    pending_conv_input: pending_conv,
-                    pending_keep_rows,
-                    pending_epochs,
-                    conv_applied_epochs: applied_epochs,
-                    max_pending_rows: max_rows as i32,
-                    pending_capacity: pending_capacity as i32,
-                    conv_blocks: conv_blocks as i32,
-                    x_stride_b: x_strides[0] as i64,
-                    x_stride_s: x_strides[1] as i64,
-                    x_stride_c: x_strides[2] as i64,
-                    dtype: dtype_code,
-                    stream,
-                },
-            )
-        })?;
+            crate::cuda::check_launch("gdn_speculative_conv_checkpoints", unsafe {
+                crate::cuda::ffi::gdn_speculative_conv_checkpoints(
+                    &crate::cuda::abi::GdnSpeculativeConvCheckpointsParams {
+                        x: x_storage
+                            .slice(x_layout.start_offset()..)
+                            .device_ptr(x_storage.stream())
+                            .0 as *const c_void,
+                        weight: weight_storage
+                            .slice(weight_layout.start_offset()..)
+                            .device_ptr(weight_storage.stream())
+                            .0 as *const c_void,
+                        state_pool: state_storage
+                            .slice(state_layout.start_offset()..)
+                            .device_ptr(state_storage.stream())
+                            .0 as *mut c_void,
+                        output: output.device_ptr(output.stream()).0 as *mut c_void,
+                        active_slots: slots_storage
+                            .slice(slots_layout.start_offset()..)
+                            .device_ptr(slots_storage.stream())
+                            .0 as *const u32,
+                        batch_size: batch_size as i32,
+                        seq_len: seq_len as i32,
+                        conv_dim: conv_dim as i32,
+                        kernel_size: kernel_size as i32,
+                        checkpoint_lanes: checkpoint_lanes as i32,
+                        write_checkpoints: i32::from(write_checkpoints),
+                        pending_conv_input: pending_conv,
+                        pending_keep_rows,
+                        pending_epochs,
+                        conv_applied_epochs: applied_epochs,
+                        max_pending_rows: max_rows as i32,
+                        pending_capacity: pending_capacity as i32,
+                        conv_blocks: conv_blocks as i32,
+                        x_stride_b: x_strides[0] as i64,
+                        x_stride_s: x_strides[1] as i64,
+                        x_stride_c: x_strides[2] as i64,
+                        dtype: dtype_code,
+                        stream,
+                    },
+                )
+            })?;
 
-        Ok(Tensor::from((
-            candle::Storage::Cuda(candle::CudaStorage::wrap_cuda_slice(output, dev.clone())),
-            (batch_size, seq_len, conv_dim),
-        )))
+            Ok(Tensor::from((
+                candle::Storage::Cuda(candle::CudaStorage::wrap_cuda_slice(output, dev.clone())),
+                (batch_size, seq_len, conv_dim),
+            )))
         }
     }
 
@@ -3963,9 +4108,15 @@ pub fn speculative_recurrence_checkpoints_cuda(
         if head_v_dim == 0 || !num_v_heads.is_multiple_of(num_k_heads) {
             candle::bail!("GDN speculative recurrence has incompatible head dimensions");
         }
-        let expected_conv_dim = num_k_heads.checked_mul(head_k_dim).and_then(|v|v.checked_mul(2))
-            .and_then(|v|num_v_heads.checked_mul(head_v_dim).and_then(|w|v.checked_add(w)))
-            .ok_or_else(||candle::Error::msg("GDN speculative recurrence width overflow"))?;
+        let expected_conv_dim = num_k_heads
+            .checked_mul(head_k_dim)
+            .and_then(|v| v.checked_mul(2))
+            .and_then(|v| {
+                num_v_heads
+                    .checked_mul(head_v_dim)
+                    .and_then(|w| v.checked_add(w))
+            })
+            .ok_or_else(|| candle::Error::msg("GDN speculative recurrence width overflow"))?;
         if conv_dim != expected_conv_dim {
             candle::bail!(
                 "GDN speculative recurrence input width is {conv_dim}, expected {expected_conv_dim}"
@@ -4178,7 +4329,11 @@ pub fn speculative_recurrence_checkpoints_cuda(
         let dt_bias = dt_bias.to_dtype(DType::F32)?.contiguous()?;
         let dev = mixed_qkv.device().as_cuda_device()?;
 
-        let output_elements = batch_size.checked_mul(num_v_heads).and_then(|v|v.checked_mul(seq_len)).and_then(|v|v.checked_mul(head_v_dim)).ok_or_else(||candle::Error::msg("GDN speculative output size overflow"))?;
+        let output_elements = batch_size
+            .checked_mul(num_v_heads)
+            .and_then(|v| v.checked_mul(seq_len))
+            .and_then(|v| v.checked_mul(head_v_dim))
+            .ok_or_else(|| candle::Error::msg("GDN speculative output size overflow"))?;
         let mut output = fp8_layout
             .is_none()
             .then(|| unsafe { dev.alloc::<T>(output_elements) })
@@ -4189,10 +4344,15 @@ pub fn speculative_recurrence_checkpoints_cuda(
         let mut output_scales = fp8_layout
             .map(|layout| unsafe { dev.alloc::<f32>(layout.scale_elements) })
             .transpose()?;
-        let key_elements=batch_size.checked_mul(seq_len).and_then(|v|v.checked_mul(num_k_heads))
-            .and_then(|v|v.checked_mul(head_k_dim)).ok_or_else(||candle::Error::msg("GDN key journal size overflow"))?;
-        let decay_elements=batch_size.checked_mul(seq_len).and_then(|v|v.checked_mul(num_v_heads))
-            .ok_or_else(||candle::Error::msg("GDN decay journal size overflow"))?;
+        let key_elements = batch_size
+            .checked_mul(seq_len)
+            .and_then(|v| v.checked_mul(num_k_heads))
+            .and_then(|v| v.checked_mul(head_k_dim))
+            .ok_or_else(|| candle::Error::msg("GDN key journal size overflow"))?;
+        let decay_elements = batch_size
+            .checked_mul(seq_len)
+            .and_then(|v| v.checked_mul(num_v_heads))
+            .ok_or_else(|| candle::Error::msg("GDN decay journal size overflow"))?;
         let direct_transitions = record_transitions && pending.is_some();
         let mut transition_key = (record_transitions && !direct_transitions)
             .then(|| unsafe { dev.alloc::<f32>(key_elements) })
@@ -4205,222 +4365,295 @@ pub fn speculative_recurrence_checkpoints_cuda(
             .transpose()?;
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            use speculative_dynamic as d;
-            use preparation_dynamic as p;
             use candle::cuda_backend::cudarc::driver::DevicePtrMut;
-            let device=mixed_qkv.device();
-            let stream=dev.cuda_stream();
-            let dtype=p::dt(mixed_qkv.dtype())?;
-            let geometry=d::Geometry{batch:batch_size,seq:seq_len,kh:num_k_heads,vh:num_v_heads,kd:head_k_dim,vd:head_v_dim,
-                lanes:checkpoint_lanes,cap:capacity,tiled:tiled_v_heads,vm:value_major};
-            let norm_weight=post_op.as_ref().map(|(op,_,_)|op.weight.contiguous()).transpose()?;
-            let mut tensors=vec![(&mixed_qkv,false),(b,false),(a,false),(&a_log,false),(&dt_bias,false),(state_pool,true),(active_slots,false)];
-            let post=if let Some((op,gate_strides,_))=post_op.as_ref(){
-                tensors.extend([(op.gate,false),(norm_weight.as_ref().expect("weight"),false)]);
-                let mode=if direct_transitions{d::Mode::Direct}else if record_transitions{d::Mode::Batch}else{d::Mode::Checkpoint};
-                Some(d::Post{mode,gate_strides:*gate_strides,eps:op.eps as f32,sigmoid:op.sigmoid_gate,
-                    fp8:fp8_layout.map(|l|(l.scale_stride_m,l.scale_layout_code)),
-                    pending:pending.as_ref().map(|(_,rows,cap)|(*rows,*cap))})
-            }else{None};
-            let base_count=tensors.len();
-            if let Some((pending,_,_))=pending.as_ref(){
-                tensors.extend([(pending.key_banks,true),(pending.key_bank,false),(pending.delta,true),
-                    (pending.decay,true),(pending.keep_rows,false),(pending.pending_epochs,false),(pending.applied_epochs,true)]);
+            use preparation_dynamic as p;
+            use speculative_dynamic as d;
+            let device = mixed_qkv.device();
+            let stream = dev.cuda_stream();
+            let dtype = p::dt(mixed_qkv.dtype())?;
+            let geometry = d::Geometry {
+                batch: batch_size,
+                seq: seq_len,
+                kh: num_k_heads,
+                vh: num_v_heads,
+                kd: head_k_dim,
+                vd: head_v_dim,
+                lanes: checkpoint_lanes,
+                cap: capacity,
+                tiled: tiled_v_heads,
+                vm: value_major,
+            };
+            let norm_weight = post_op
+                .as_ref()
+                .map(|(op, _, _)| op.weight.contiguous())
+                .transpose()?;
+            let mut tensors = vec![
+                (&mixed_qkv, false),
+                (b, false),
+                (a, false),
+                (&a_log, false),
+                (&dt_bias, false),
+                (state_pool, true),
+                (active_slots, false),
+            ];
+            let post = if let Some((op, gate_strides, _)) = post_op.as_ref() {
+                tensors.extend([
+                    (op.gate, false),
+                    (norm_weight.as_ref().expect("weight"), false),
+                ]);
+                let mode = if direct_transitions {
+                    d::Mode::Direct
+                } else if record_transitions {
+                    d::Mode::Batch
+                } else {
+                    d::Mode::Checkpoint
+                };
+                Some(d::Post {
+                    mode,
+                    gate_strides: *gate_strides,
+                    eps: op.eps as f32,
+                    sigmoid: op.sigmoid_gate,
+                    fp8: fp8_layout.map(|l| (l.scale_stride_m, l.scale_layout_code)),
+                    pending: pending.as_ref().map(|(_, rows, cap)| (*rows, *cap)),
+                })
+            } else {
+                None
+            };
+            let base_count = tensors.len();
+            if let Some((pending, _, _)) = pending.as_ref() {
+                tensors.extend([
+                    (pending.key_banks, true),
+                    (pending.key_bank, false),
+                    (pending.delta, true),
+                    (pending.decay, true),
+                    (pending.keep_rows, false),
+                    (pending.pending_epochs, false),
+                    (pending.applied_epochs, true),
+                ]);
             }
-            d::with_bindings(device,&stream,&tensors,|bound|{
-                let mut ptrs=bound[..base_count].to_vec();
-                let mut out_guards=Vec::new();
-                if let Some(buffer)=output.as_mut(){
-                    let (ptr,guard)=buffer.device_ptr_mut(&stream);
-                    ptrs.push(d::Bound::new(ptr,output_elements,dtype,true));
+            d::with_bindings(device, &stream, &tensors, |bound| {
+                let mut ptrs = bound[..base_count].to_vec();
+                let mut out_guards = Vec::new();
+                if let Some(buffer) = output.as_mut() {
+                    let (ptr, guard) = buffer.device_ptr_mut(&stream);
+                    ptrs.push(d::Bound::new(ptr, output_elements, dtype, true));
                     out_guards.push(guard);
-                }else if let (Some(buffer),Some(scales),Some(layout))=(quantized_output.as_mut(),output_scales.as_mut(),fp8_layout){
-                    let (ptr,guard)=buffer.device_ptr_mut(&stream);
-                    let (scale,sg)=scales.device_ptr_mut(&stream);
-                    ptrs.push(d::Bound::new(ptr,layout.quantized_elements(),p::E::Fp8E4m3,true));
-                    ptrs.push(d::Bound::new(scale,layout.scale_elements,p::E::F32,true));
-                    out_guards.push(guard);out_guards.push(sg);
-                }else{candle::bail!("missing GDN speculative output allocation");}
-                if let (Some(key),Some(delta),Some(decay))=(transition_key.as_mut(),transition_delta.as_mut(),transition_decay.as_mut()){
-                    let (kp,kg)=key.device_ptr_mut(&stream);let (dp,dg)=delta.device_ptr_mut(&stream);
-                    let (rp,rg)=decay.device_ptr_mut(&stream);
-                    ptrs.extend([d::Bound::new(kp,key_elements,p::E::F32,true),d::Bound::new(dp,output_elements,p::E::F32,true),
-                        d::Bound::new(rp,decay_elements,p::E::F32,true)]);
-                    out_guards.extend([kg,dg,rg]);
+                } else if let (Some(buffer), Some(scales), Some(layout)) = (
+                    quantized_output.as_mut(),
+                    output_scales.as_mut(),
+                    fp8_layout,
+                ) {
+                    let (ptr, guard) = buffer.device_ptr_mut(&stream);
+                    let (scale, sg) = scales.device_ptr_mut(&stream);
+                    ptrs.push(d::Bound::new(
+                        ptr,
+                        layout.quantized_elements(),
+                        p::E::Fp8E4m3,
+                        true,
+                    ));
+                    ptrs.push(d::Bound::new(scale, layout.scale_elements, p::E::F32, true));
+                    out_guards.push(guard);
+                    out_guards.push(sg);
+                } else {
+                    candle::bail!("missing GDN speculative output allocation");
+                }
+                if let (Some(key), Some(delta), Some(decay)) = (
+                    transition_key.as_mut(),
+                    transition_delta.as_mut(),
+                    transition_decay.as_mut(),
+                ) {
+                    let (kp, kg) = key.device_ptr_mut(&stream);
+                    let (dp, dg) = delta.device_ptr_mut(&stream);
+                    let (rp, rg) = decay.device_ptr_mut(&stream);
+                    ptrs.extend([
+                        d::Bound::new(kp, key_elements, p::E::F32, true),
+                        d::Bound::new(dp, output_elements, p::E::F32, true),
+                        d::Bound::new(rp, decay_elements, p::E::F32, true),
+                    ]);
+                    out_guards.extend([kg, dg, rg]);
                 }
                 ptrs.extend_from_slice(&bound[base_count..]);
-                let bs=b.stride();let as_=a.stride();
-                let result=d::launch_recurrence(device,&stream,geometry,[bs[0],bs[1],bs[2]],[as_[0],as_[1],as_[2]],post,&ptrs);
+                let bs = b.stride();
+                let as_ = a.stride();
+                let result = d::launch_recurrence(
+                    device,
+                    &stream,
+                    geometry,
+                    [bs[0], bs[1], bs[2]],
+                    [as_[0], as_[1], as_[2]],
+                    post,
+                    &ptrs,
+                );
                 drop(out_guards);
                 result
             })?;
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        macro_rules! cuda_ptr {
-            ($tensor:expr, $ty:ty, $name:literal) => {{
-                let (storage, layout) = $tensor.storage_and_layout();
-                let storage = match &*storage {
-                    candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
-                    _ => candle::bail!(concat!($name, " must be CUDA")),
-                };
-                let pointer = storage
-                    .slice(layout.start_offset()..)
-                    .device_ptr(storage.stream())
-                    .0;
-                pointer
-            }};
-        }
+            macro_rules! cuda_ptr {
+                ($tensor:expr, $ty:ty, $name:literal) => {{
+                    let (storage, layout) = $tensor.storage_and_layout();
+                    let storage = match &*storage {
+                        candle::Storage::Cuda(storage) => storage.as_cuda_slice::<$ty>()?,
+                        _ => candle::bail!(concat!($name, " must be CUDA")),
+                    };
+                    let pointer = storage
+                        .slice(layout.start_offset()..)
+                        .device_ptr(storage.stream())
+                        .0;
+                    pointer
+                }};
+            }
 
-        let mixed_ptr = cuda_ptr!(mixed_qkv, T, "mixed_qkv") as *const c_void;
-        let b_ptr = cuda_ptr!(b, T, "b") as *const c_void;
-        let a_ptr = cuda_ptr!(a, T, "a") as *const c_void;
-        let a_log_ptr = cuda_ptr!(a_log, f32, "a_log") as *const f32;
-        let dt_bias_ptr = cuda_ptr!(dt_bias, f32, "dt_bias") as *const f32;
-        let (state_ptr, state_dtype) = cuda_recurrent_state_ptr(state_pool, "state_pool")?;
-        let slots_ptr = cuda_ptr!(active_slots, u32, "active_slots") as *const u32;
-        let (gate_ptr, norm_weight, gate_strides, norm_eps, sigmoid_gate) =
-            if let Some((post_op, gate_strides, _)) = post_op {
-                let gate_ptr = cuda_ptr!(post_op.gate, T, "gate") as *const c_void;
-                let norm_weight = post_op.weight.contiguous()?;
+            let mixed_ptr = cuda_ptr!(mixed_qkv, T, "mixed_qkv") as *const c_void;
+            let b_ptr = cuda_ptr!(b, T, "b") as *const c_void;
+            let a_ptr = cuda_ptr!(a, T, "a") as *const c_void;
+            let a_log_ptr = cuda_ptr!(a_log, f32, "a_log") as *const f32;
+            let dt_bias_ptr = cuda_ptr!(dt_bias, f32, "dt_bias") as *const f32;
+            let (state_ptr, state_dtype) = cuda_recurrent_state_ptr(state_pool, "state_pool")?;
+            let slots_ptr = cuda_ptr!(active_slots, u32, "active_slots") as *const u32;
+            let (gate_ptr, norm_weight, gate_strides, norm_eps, sigmoid_gate) =
+                if let Some((post_op, gate_strides, _)) = post_op {
+                    let gate_ptr = cuda_ptr!(post_op.gate, T, "gate") as *const c_void;
+                    let norm_weight = post_op.weight.contiguous()?;
+                    (
+                        gate_ptr,
+                        Some(norm_weight),
+                        gate_strides,
+                        post_op.eps as f32,
+                        i32::from(post_op.sigmoid_gate),
+                    )
+                } else {
+                    (std::ptr::null(), None, [0; 4], 0.0, 0)
+                };
+            let norm_weight_ptr = if let Some(norm_weight) = norm_weight.as_ref() {
+                cuda_ptr!(norm_weight, T, "norm_weight") as *const c_void
+            } else {
+                std::ptr::null()
+            };
+            let (
+                pending_key_banks,
+                pending_key_bank,
+                pending_delta,
+                pending_decay,
+                pending_keep_rows,
+                pending_epochs,
+                recurrent_applied_epochs,
+                max_pending_rows,
+                pending_capacity,
+            ) = if let Some((pending, max_rows, pending_capacity)) = pending {
                 (
-                    gate_ptr,
-                    Some(norm_weight),
-                    gate_strides,
-                    post_op.eps as f32,
-                    i32::from(post_op.sigmoid_gate),
+                    cuda_ptr!(pending.key_banks, f32, "pending_key_banks") as *mut f32,
+                    cuda_ptr!(pending.key_bank, u32, "pending_key_bank") as *const u32,
+                    cuda_ptr!(pending.delta, f32, "pending_delta") as *mut f32,
+                    cuda_ptr!(pending.decay, f32, "pending_decay") as *mut f32,
+                    cuda_ptr!(pending.keep_rows, u32, "pending_keep_rows") as *const u32,
+                    cuda_ptr!(pending.pending_epochs, u32, "pending_epochs") as *const u32,
+                    cuda_ptr!(pending.applied_epochs, u32, "recurrent_applied_epochs") as *mut u32,
+                    max_rows,
+                    pending_capacity,
                 )
             } else {
-                (std::ptr::null(), None, [0; 4], 0.0, 0)
+                (
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                )
             };
-        let norm_weight_ptr = if let Some(norm_weight) = norm_weight.as_ref() {
-            cuda_ptr!(norm_weight, T, "norm_weight") as *const c_void
-        } else {
-            std::ptr::null()
-        };
-        let (
-            pending_key_banks,
-            pending_key_bank,
-            pending_delta,
-            pending_decay,
-            pending_keep_rows,
-            pending_epochs,
-            recurrent_applied_epochs,
-            max_pending_rows,
-            pending_capacity,
-        ) = if let Some((pending, max_rows, pending_capacity)) = pending {
-            (
-                cuda_ptr!(pending.key_banks, f32, "pending_key_banks") as *mut f32,
-                cuda_ptr!(pending.key_bank, u32, "pending_key_bank") as *const u32,
-                cuda_ptr!(pending.delta, f32, "pending_delta") as *mut f32,
-                cuda_ptr!(pending.decay, f32, "pending_decay") as *mut f32,
-                cuda_ptr!(pending.keep_rows, u32, "pending_keep_rows") as *const u32,
-                cuda_ptr!(pending.pending_epochs, u32, "pending_epochs") as *const u32,
-                cuda_ptr!(pending.applied_epochs, u32, "recurrent_applied_epochs") as *mut u32,
-                max_rows,
-                pending_capacity,
-            )
-        } else {
-            (
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-                0,
-            )
-        };
-        let transition_key_ptr = transition_key
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |buffer| {
-                buffer.device_ptr(buffer.stream()).0 as *mut f32
-            });
-        let transition_delta_ptr = transition_delta
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |buffer| {
-                buffer.device_ptr(buffer.stream()).0 as *mut f32
-            });
-        let transition_decay_ptr = transition_decay
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |buffer| {
-                buffer.device_ptr(buffer.stream()).0 as *mut f32
-            });
-        let stream = dev.cuda_stream().cu_stream() as i64;
-        let output_ptr = output.as_mut().map_or(std::ptr::null_mut(), |output| {
-            output.device_ptr(output.stream()).0 as *mut c_void
-        });
-        let quantized_output_ptr = quantized_output
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |output| {
+            let transition_key_ptr = transition_key
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |buffer| {
+                    buffer.device_ptr(buffer.stream()).0 as *mut f32
+                });
+            let transition_delta_ptr = transition_delta
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |buffer| {
+                    buffer.device_ptr(buffer.stream()).0 as *mut f32
+                });
+            let transition_decay_ptr = transition_decay
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |buffer| {
+                    buffer.device_ptr(buffer.stream()).0 as *mut f32
+                });
+            let stream = dev.cuda_stream().cu_stream() as i64;
+            let output_ptr = output.as_mut().map_or(std::ptr::null_mut(), |output| {
                 output.device_ptr(output.stream()).0 as *mut c_void
             });
-        let output_scales_ptr = output_scales
-            .as_mut()
-            .map_or(std::ptr::null_mut(), |scales| {
-                scales.device_ptr(scales.stream()).0 as *mut f32
-            });
+            let quantized_output_ptr = quantized_output
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |output| {
+                    output.device_ptr(output.stream()).0 as *mut c_void
+                });
+            let output_scales_ptr = output_scales
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |scales| {
+                    scales.device_ptr(scales.stream()).0 as *mut f32
+                });
 
-        crate::cuda::check_launch("gdn_speculative_recurrence_checkpoints", unsafe {
-            crate::cuda::ffi::gdn_speculative_recurrence_checkpoints(
-                &crate::cuda::abi::GdnSpeculativeRecurrenceCheckpointsParams {
-                    mixed_qkv: mixed_ptr,
-                    b: b_ptr,
-                    a: a_ptr,
-                    a_log: a_log_ptr,
-                    dt_bias: dt_bias_ptr,
-                    state_pool: state_ptr,
-                    output: output_ptr,
-                    quantized_output: quantized_output_ptr,
-                    output_scales: output_scales_ptr,
-                    scale_stride_m: fp8_layout.map_or(0, |layout| layout.scale_stride_m as i32),
-                    scale_layout: fp8_layout
-                        .map_or(GDN_FP8_SCALE_ROW_MAJOR, |layout| layout.scale_layout_code),
-                    active_slots: slots_ptr,
-                    gate: gate_ptr,
-                    norm_weight: norm_weight_ptr,
-                    transition_key: transition_key_ptr,
-                    transition_delta: transition_delta_ptr,
-                    transition_decay: transition_decay_ptr,
-                    pending_key_banks,
-                    pending_key_bank,
-                    pending_delta,
-                    pending_decay,
-                    pending_keep_rows,
-                    pending_epochs,
-                    recurrent_applied_epochs,
-                    max_pending_rows: max_pending_rows as i32,
-                    pending_capacity: pending_capacity as i32,
-                    slot_indexed_transitions: i32::from(direct_transitions),
-                    b_stride_b: b_strides[0],
-                    b_stride_s: b_strides[1],
-                    b_stride_h: b_strides[2],
-                    a_stride_b: a_strides[0],
-                    a_stride_s: a_strides[1],
-                    a_stride_h: a_strides[2],
-                    gate_stride_b: gate_strides[0] as i64,
-                    gate_stride_s: gate_strides[1] as i64,
-                    gate_stride_h: gate_strides[2] as i64,
-                    gate_stride_v: gate_strides[3] as i64,
-                    batch_size: batch_size as i32,
-                    seq_len: seq_len as i32,
-                    num_k_heads: num_k_heads as i32,
-                    num_v_heads: num_v_heads as i32,
-                    head_k_dim: head_k_dim as i32,
-                    head_v_dim: head_v_dim as i32,
-                    checkpoint_lanes: checkpoint_lanes as i32,
-                    tiled_v_heads: i32::from(tiled_v_heads),
-                    value_major: i32::from(value_major),
-                    norm_eps,
-                    sigmoid_gate,
-                    dtype: dtype_code,
-                    state_dtype,
-                    stream,
-                },
-            )
-        })?;
+            crate::cuda::check_launch("gdn_speculative_recurrence_checkpoints", unsafe {
+                crate::cuda::ffi::gdn_speculative_recurrence_checkpoints(
+                    &crate::cuda::abi::GdnSpeculativeRecurrenceCheckpointsParams {
+                        mixed_qkv: mixed_ptr,
+                        b: b_ptr,
+                        a: a_ptr,
+                        a_log: a_log_ptr,
+                        dt_bias: dt_bias_ptr,
+                        state_pool: state_ptr,
+                        output: output_ptr,
+                        quantized_output: quantized_output_ptr,
+                        output_scales: output_scales_ptr,
+                        scale_stride_m: fp8_layout.map_or(0, |layout| layout.scale_stride_m as i32),
+                        scale_layout: fp8_layout
+                            .map_or(GDN_FP8_SCALE_ROW_MAJOR, |layout| layout.scale_layout_code),
+                        active_slots: slots_ptr,
+                        gate: gate_ptr,
+                        norm_weight: norm_weight_ptr,
+                        transition_key: transition_key_ptr,
+                        transition_delta: transition_delta_ptr,
+                        transition_decay: transition_decay_ptr,
+                        pending_key_banks,
+                        pending_key_bank,
+                        pending_delta,
+                        pending_decay,
+                        pending_keep_rows,
+                        pending_epochs,
+                        recurrent_applied_epochs,
+                        max_pending_rows: max_pending_rows as i32,
+                        pending_capacity: pending_capacity as i32,
+                        slot_indexed_transitions: i32::from(direct_transitions),
+                        b_stride_b: b_strides[0],
+                        b_stride_s: b_strides[1],
+                        b_stride_h: b_strides[2],
+                        a_stride_b: a_strides[0],
+                        a_stride_s: a_strides[1],
+                        a_stride_h: a_strides[2],
+                        gate_stride_b: gate_strides[0] as i64,
+                        gate_stride_s: gate_strides[1] as i64,
+                        gate_stride_h: gate_strides[2] as i64,
+                        gate_stride_v: gate_strides[3] as i64,
+                        batch_size: batch_size as i32,
+                        seq_len: seq_len as i32,
+                        num_k_heads: num_k_heads as i32,
+                        num_v_heads: num_v_heads as i32,
+                        head_k_dim: head_k_dim as i32,
+                        head_v_dim: head_v_dim as i32,
+                        checkpoint_lanes: checkpoint_lanes as i32,
+                        tiled_v_heads: i32::from(tiled_v_heads),
+                        value_major: i32::from(value_major),
+                        norm_eps,
+                        sigmoid_gate,
+                        dtype: dtype_code,
+                        state_dtype,
+                        stream,
+                    },
+                )
+            })?;
         }
 
         let output = if let (Some(spec), Some(layout)) = (fp8_spec, fp8_layout) {
@@ -4585,9 +4818,15 @@ pub fn deferred_recurrence_rmsnorm_gate_cuda(
     {
         candle::bail!("deferred GDN recurrence requires value-major 128x128 state");
     }
-    let expected_conv_dim = num_k_heads.checked_mul(head_k_dim).and_then(|v|v.checked_mul(2))
-        .and_then(|v|num_v_heads.checked_mul(head_v_dim).and_then(|w|v.checked_add(w)))
-        .ok_or_else(||candle::Error::msg("GDN deferred recurrence width overflow"))?;
+    let expected_conv_dim = num_k_heads
+        .checked_mul(head_k_dim)
+        .and_then(|v| v.checked_mul(2))
+        .and_then(|v| {
+            num_v_heads
+                .checked_mul(head_v_dim)
+                .and_then(|w| v.checked_add(w))
+        })
+        .ok_or_else(|| candle::Error::msg("GDN deferred recurrence width overflow"))?;
     if conv_dim != expected_conv_dim
         || b.dims3()? != (batch_size, 1, num_v_heads)
         || a.dims3()? != (batch_size, 1, num_v_heads)
@@ -4686,9 +4925,19 @@ pub fn deferred_recurrence_rmsnorm_gate_cuda(
 
     #[cfg(feature = "dkr-static-closure-probe")]
     speculative_dynamic::reject_storage_aliases(&[
-        (mixed_qkv,false),(b,false),(a,false),(a_log,false),(dt_bias,false),
-        (state_pool,true),(active_slots,false),(deferred_key,true),(deferred_delta,true),
-        (deferred_decay,true),(deferred_cursor,true),(gate,false),(norm_weight,false),
+        (mixed_qkv, false),
+        (b, false),
+        (a, false),
+        (a_log, false),
+        (dt_bias, false),
+        (state_pool, true),
+        (active_slots, false),
+        (deferred_key, true),
+        (deferred_delta, true),
+        (deferred_decay, true),
+        (deferred_cursor, true),
+        (gate, false),
+        (norm_weight, false),
     ])?;
     let mixed_qkv = mixed_qkv.contiguous()?;
     let a_log = a_log.to_dtype(DType::F32)?.contiguous()?;
@@ -4742,8 +4991,13 @@ pub fn deferred_recurrence_rmsnorm_gate_cuda(
         f32,
         "dt_bias"
     );
-    let (state_pool_storage,state_pool_layout)=state_pool.storage_and_layout();
-    let (state_pool_ptr,state_pool_guard)=cuda_inplace_ptr_with_guard::<f32>(&state_pool_storage,state_pool_layout,&stream,"deferred state_pool")?;
+    let (state_pool_storage, state_pool_layout) = state_pool.storage_and_layout();
+    let (state_pool_ptr, state_pool_guard) = cuda_inplace_ptr_with_guard::<f32>(
+        &state_pool_storage,
+        state_pool_layout,
+        &stream,
+        "deferred state_pool",
+    )?;
     cuda_read_ptr!(
         active_slots_ptr,
         active_slots_guard,
@@ -4772,7 +5026,10 @@ pub fn deferred_recurrence_rmsnorm_gate_cuda(
         "norm_weight"
     );
     use float8::F8E4M3;
-    let output_elements = batch_size.checked_mul(num_v_heads).and_then(|v|v.checked_mul(head_v_dim)).ok_or_else(||candle::Error::msg("GDN deferred output overflow"))?;
+    let output_elements = batch_size
+        .checked_mul(num_v_heads)
+        .and_then(|v| v.checked_mul(head_v_dim))
+        .ok_or_else(|| candle::Error::msg("GDN deferred output overflow"))?;
     let mut output = fp8_layout
         .is_none()
         .then(|| unsafe { dev.alloc::<half::bf16>(output_elements) })
@@ -4813,32 +5070,99 @@ pub fn deferred_recurrence_rmsnorm_gate_cuda(
                     |cursor_ptr| {
                         #[cfg(feature = "dkr-static-closure-probe")]
                         {
-                            use speculative_dynamic as d;
                             use preparation_dynamic as p;
-                            let mut ptrs=vec![
-                                d::Bound::new(mixed_qkv_ptr,mixed_qkv.elem_count(),p::E::Bf16,false),
-                                d::Bound::new(b_ptr,p::span(b_layout)?,p::E::Bf16,false),
-                                d::Bound::new(a_ptr,p::span(a_layout)?,p::E::Bf16,false),
-                                d::Bound::new(a_log_ptr,num_v_heads,p::E::F32,false),
-                                d::Bound::new(dt_bias_ptr,num_v_heads,p::E::F32,false),
-                                d::Bound::new(state_pool_ptr,state_pool.elem_count(),p::E::F32,true),
-                                d::Bound::new(active_slots_ptr,batch_size,p::E::U32,false),
-                                d::Bound::new(gate_ptr,p::span(gate_layout)?,p::E::Bf16,false),
-                                d::Bound::new(norm_weight_ptr,head_v_dim,p::E::Bf16,false),
-                                d::Bound::new(key_ptr,deferred_key.elem_count(),p::E::F32,true),
-                                d::Bound::new(delta_ptr,deferred_delta.elem_count(),p::E::F32,true),
-                                d::Bound::new(decay_ptr,deferred_decay.elem_count(),p::E::F32,true),
-                                d::Bound::new(cursor_ptr,deferred_cursor.elem_count(),p::E::U32,true),
+                            use speculative_dynamic as d;
+                            let mut ptrs = vec![
+                                d::Bound::new(
+                                    mixed_qkv_ptr,
+                                    mixed_qkv.elem_count(),
+                                    p::E::Bf16,
+                                    false,
+                                ),
+                                d::Bound::new(b_ptr, p::span(b_layout)?, p::E::Bf16, false),
+                                d::Bound::new(a_ptr, p::span(a_layout)?, p::E::Bf16, false),
+                                d::Bound::new(a_log_ptr, num_v_heads, p::E::F32, false),
+                                d::Bound::new(dt_bias_ptr, num_v_heads, p::E::F32, false),
+                                d::Bound::new(
+                                    state_pool_ptr,
+                                    state_pool.elem_count(),
+                                    p::E::F32,
+                                    true,
+                                ),
+                                d::Bound::new(active_slots_ptr, batch_size, p::E::U32, false),
+                                d::Bound::new(gate_ptr, p::span(gate_layout)?, p::E::Bf16, false),
+                                d::Bound::new(norm_weight_ptr, head_v_dim, p::E::Bf16, false),
+                                d::Bound::new(key_ptr, deferred_key.elem_count(), p::E::F32, true),
+                                d::Bound::new(
+                                    delta_ptr,
+                                    deferred_delta.elem_count(),
+                                    p::E::F32,
+                                    true,
+                                ),
+                                d::Bound::new(
+                                    decay_ptr,
+                                    deferred_decay.elem_count(),
+                                    p::E::F32,
+                                    true,
+                                ),
+                                d::Bound::new(
+                                    cursor_ptr,
+                                    deferred_cursor.elem_count(),
+                                    p::E::U32,
+                                    true,
+                                ),
                             ];
-                            if let Some(l)=fp8_layout{
-                                ptrs.push(d::Bound::new(quantized_output_ptr as u64,l.quantized_elements(),p::E::Fp8E4m3,true));
-                                ptrs.push(d::Bound::new(output_scales_ptr as u64,l.scale_elements,p::E::F32,true));
-                            }else{ptrs.push(d::Bound::new(output_ptr as u64,output_elements,p::E::Bf16,true));}
-                            let g=d::Geometry{batch:batch_size,seq:1,kh:num_k_heads,vh:num_v_heads,kd:head_k_dim,vd:head_v_dim,
-                                lanes:1,cap:capacity,tiled:tiled_v_heads,vm:true};
-                            d::launch_deferred(device,&stream,&ptrs,g,[b_strides[0],b_strides[1],a_strides[0],a_strides[1],
-                                gate_strides[0],gate_strides[1],gate_strides[2]],norm_eps as f32,gate_activation.sigmoid_flag()!=0,
-                                fp8_layout.map(|l|(l.scale_stride_m,l.scale_layout_code)))?;
+                            if let Some(l) = fp8_layout {
+                                ptrs.push(d::Bound::new(
+                                    quantized_output_ptr as u64,
+                                    l.quantized_elements(),
+                                    p::E::Fp8E4m3,
+                                    true,
+                                ));
+                                ptrs.push(d::Bound::new(
+                                    output_scales_ptr as u64,
+                                    l.scale_elements,
+                                    p::E::F32,
+                                    true,
+                                ));
+                            } else {
+                                ptrs.push(d::Bound::new(
+                                    output_ptr as u64,
+                                    output_elements,
+                                    p::E::Bf16,
+                                    true,
+                                ));
+                            }
+                            let g = d::Geometry {
+                                batch: batch_size,
+                                seq: 1,
+                                kh: num_k_heads,
+                                vh: num_v_heads,
+                                kd: head_k_dim,
+                                vd: head_v_dim,
+                                lanes: 1,
+                                cap: capacity,
+                                tiled: tiled_v_heads,
+                                vm: true,
+                            };
+                            d::launch_deferred(
+                                device,
+                                &stream,
+                                &ptrs,
+                                g,
+                                [
+                                    b_strides[0],
+                                    b_strides[1],
+                                    a_strides[0],
+                                    a_strides[1],
+                                    gate_strides[0],
+                                    gate_strides[1],
+                                    gate_strides[2],
+                                ],
+                                norm_eps as f32,
+                                gate_activation.sigmoid_flag() != 0,
+                                fp8_layout.map(|l| (l.scale_stride_m, l.scale_layout_code)),
+                            )?;
                         }
                         #[cfg(not(feature = "dkr-static-closure-probe"))]
                         crate::cuda::check_launch(
@@ -5048,8 +5372,12 @@ fn launch_deferred_state_cuda(
     }
     #[cfg(feature = "dkr-static-closure-probe")]
     speculative_dynamic::reject_storage_aliases(&[
-        (state_pool,true),(active_slots,false),(deferred_key,false),
-        (deferred_delta,false),(deferred_decay,false),(deferred_cursor,true),
+        (state_pool, true),
+        (active_slots, false),
+        (deferred_key, false),
+        (deferred_delta, false),
+        (deferred_decay, false),
+        (deferred_cursor, true),
     ])?;
     macro_rules! cuda_read_ptr {
         ($ptr:ident, $guard:ident, $storage:ident, $layout:ident, $tensor:expr, $ty:ty, $name:literal) => {
@@ -5102,19 +5430,49 @@ fn launch_deferred_state_cuda(
             |deferred_cursor_ptr| {
                 #[cfg(feature = "dkr-static-closure-probe")]
                 {
-                    use speculative_dynamic as d;
                     use preparation_dynamic as p;
-                    let ptrs=[
-                        d::Bound::new(state_pool_ptr,state_pool.elem_count(),p::E::F32,true),
-                        d::Bound::new(active_slots_ptr,batch_size,p::E::U32,false),
-                        d::Bound::new(deferred_key_ptr,deferred_key.elem_count(),p::E::F32,false),
-                        d::Bound::new(deferred_delta_ptr,deferred_delta.elem_count(),p::E::F32,false),
-                        d::Bound::new(deferred_decay_ptr,deferred_decay.elem_count(),p::E::F32,false),
-                        d::Bound::new(deferred_cursor_ptr,deferred_cursor.elem_count(),p::E::U32,true),
+                    use speculative_dynamic as d;
+                    let ptrs = [
+                        d::Bound::new(state_pool_ptr, state_pool.elem_count(), p::E::F32, true),
+                        d::Bound::new(active_slots_ptr, batch_size, p::E::U32, false),
+                        d::Bound::new(
+                            deferred_key_ptr,
+                            deferred_key.elem_count(),
+                            p::E::F32,
+                            false,
+                        ),
+                        d::Bound::new(
+                            deferred_delta_ptr,
+                            deferred_delta.elem_count(),
+                            p::E::F32,
+                            false,
+                        ),
+                        d::Bound::new(
+                            deferred_decay_ptr,
+                            deferred_decay.elem_count(),
+                            p::E::F32,
+                            false,
+                        ),
+                        d::Bound::new(
+                            deferred_cursor_ptr,
+                            deferred_cursor.elem_count(),
+                            p::E::U32,
+                            true,
+                        ),
                     ];
-                    let g=d::Geometry{batch:batch_size,seq:1,kh:num_k_heads,vh:num_v_heads,kd:head_k_dim,vd:head_v_dim,
-                        lanes:1,cap:capacity,tiled:tiled_v_heads,vm:true};
-                    d::launch_flush(device,stream,&ptrs,g)?;
+                    let g = d::Geometry {
+                        batch: batch_size,
+                        seq: 1,
+                        kh: num_k_heads,
+                        vh: num_v_heads,
+                        kd: head_k_dim,
+                        vd: head_v_dim,
+                        lanes: 1,
+                        cap: capacity,
+                        tiled: tiled_v_heads,
+                        vm: true,
+                    };
+                    d::launch_flush(device, stream, &ptrs, g)?;
                 }
                 #[cfg(not(feature = "dkr-static-closure-probe"))]
                 unsafe {
@@ -5261,12 +5619,12 @@ pub fn speculative_transition_commit_batched_cuda(
 
         let cuda_stream = device.as_cuda_device()?.cuda_stream();
         let phase_timer = crate::pipeline::cuda_graph::CudaPhaseTimer::start(&cuda_stream)?;
-        let mut minimum_capacity=usize::MAX;
+        let mut minimum_capacity = usize::MAX;
         for layer in layers {
             let (layer_batch, layer_seq, layer_conv_dim) = layer.conv_input.dims3()?;
             let conv_capacity = layer.conv_state.dim(0)?;
             let recurrent_capacity = layer.recurrent_state.dim(0)?;
-            minimum_capacity=minimum_capacity.min(conv_capacity);
+            minimum_capacity = minimum_capacity.min(conv_capacity);
             if (layer_batch, layer_seq, layer_conv_dim) != (batch_size, seq_len, conv_dim)
                 || layer.key.dims() != [batch_size, seq_len, num_k_heads, head_k_dim]
                 || layer.delta.dims() != [batch_size, seq_len, num_v_heads, head_v_dim]
@@ -5307,62 +5665,123 @@ pub fn speculative_transition_commit_batched_cuda(
                     );
                 }
             }
-
         }
-        if minimum_capacity==0||conv_dim==0||!keep_rows.is_contiguous()||!active_slots.is_contiguous(){
-            candle::bail!("GDN transition commit requires nonempty state pools and contiguous indices");
+        if minimum_capacity == 0
+            || conv_dim == 0
+            || !keep_rows.is_contiguous()
+            || !active_slots.is_contiguous()
+        {
+            candle::bail!(
+                "GDN transition commit requires nonempty state pools and contiguous indices"
+            );
         }
-        let layer_storage_layouts=layers.iter().map(|layer|[
-            layer.conv_input.storage_and_layout(),layer.key.storage_and_layout(),
-            layer.delta.storage_and_layout(),layer.decay.storage_and_layout(),
-            layer.conv_state.storage_and_layout(),layer.recurrent_state.storage_and_layout(),
-        ]).collect::<Vec<_>>();
-        let mut pointer_segments=(0..6).map(|_|Vec::with_capacity(layers.len())).collect::<Vec<_>>();
-        let mut pointer_guards=Vec::with_capacity(6usize.saturating_mul(layers.len()));
-        let mut recurrent_state_dtype=None;
-        for storage_layouts in &layer_storage_layouts{
+        let layer_storage_layouts = layers
+            .iter()
+            .map(|layer| {
+                [
+                    layer.conv_input.storage_and_layout(),
+                    layer.key.storage_and_layout(),
+                    layer.delta.storage_and_layout(),
+                    layer.decay.storage_and_layout(),
+                    layer.conv_state.storage_and_layout(),
+                    layer.recurrent_state.storage_and_layout(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let mut pointer_segments = (0..6)
+            .map(|_| Vec::with_capacity(layers.len()))
+            .collect::<Vec<_>>();
+        let mut pointer_guards = Vec::with_capacity(6usize.saturating_mul(layers.len()));
+        let mut recurrent_state_dtype = None;
+        for storage_layouts in &layer_storage_layouts {
             macro_rules! read_ptr {
-                ($segment:expr,$ty:ty,$name:literal)=>{{
-                    let (storage,layout)=&storage_layouts[$segment];
-                    let (ptr,guard)=cuda_read_ptr_with_guard::<$ty>(storage,layout,&cuda_stream,$name)?;
+                ($segment:expr,$ty:ty,$name:literal) => {{
+                    let (storage, layout) = &storage_layouts[$segment];
+                    let (ptr, guard) =
+                        cuda_read_ptr_with_guard::<$ty>(storage, layout, &cuda_stream, $name)?;
                     pointer_segments[$segment].push(ptr);
                     pointer_guards.push(guard);
                 }};
             }
-            read_ptr!(0,T,"conv_input");
-            read_ptr!(1,f32,"key");
-            read_ptr!(2,f32,"delta");
-            read_ptr!(3,f32,"decay");
-            let (storage,layout)=&storage_layouts[4];
-            let (ptr,guard)=cuda_inplace_ptr_with_guard::<T>(storage,layout,&cuda_stream,"conv_state")?;
-            pointer_segments[4].push(ptr);pointer_guards.push(guard);
-            let (storage,layout)=&storage_layouts[5];
-            let (ptr,dtype,guard)=cuda_recurrent_state_inplace_ptr_with_guard(recurrent_dtype,storage,layout,&cuda_stream,"recurrent_state")?;
-            if recurrent_state_dtype.replace(dtype).is_some_and(|d|d!=dtype){
+            read_ptr!(0, T, "conv_input");
+            read_ptr!(1, f32, "key");
+            read_ptr!(2, f32, "delta");
+            read_ptr!(3, f32, "decay");
+            let (storage, layout) = &storage_layouts[4];
+            let (ptr, guard) =
+                cuda_inplace_ptr_with_guard::<T>(storage, layout, &cuda_stream, "conv_state")?;
+            pointer_segments[4].push(ptr);
+            pointer_guards.push(guard);
+            let (storage, layout) = &storage_layouts[5];
+            let (ptr, dtype, guard) = cuda_recurrent_state_inplace_ptr_with_guard(
+                recurrent_dtype,
+                storage,
+                layout,
+                &cuda_stream,
+                "recurrent_state",
+            )?;
+            if recurrent_state_dtype
+                .replace(dtype)
+                .is_some_and(|d| d != dtype)
+            {
                 candle::bail!("GDN transition commit state dtypes diverged");
             }
-            pointer_segments[5].push(ptr);pointer_guards.push(guard);
+            pointer_segments[5].push(ptr);
+            pointer_guards.push(guard);
         }
-        let table_count=layers.len().checked_mul(6).ok_or_else(||candle::Error::msg("GDN transition pointer count overflow"))?;
-        let pointers=pointer_segments.into_iter().flatten().map(|ptr|ptr as i64).collect::<Vec<_>>();
-        let pointer_table=Tensor::from_vec(pointers,table_count,device)?;
-        let (ts,tl)=pointer_table.storage_and_layout();
-        let (ks,kl)=keep_rows.storage_and_layout();
-        let (ss,sl)=active_slots.storage_and_layout();
-        let (table_ptr,table_guard)=cuda_read_ptr_with_guard::<i64>(&ts,tl,&cuda_stream,"pointer_table")?;
-        let (keep_ptr,keep_guard)=cuda_read_ptr_with_guard::<u32>(&ks,kl,&cuda_stream,"keep_rows")?;
-        let (slot_ptr,slot_guard)=cuda_read_ptr_with_guard::<u32>(&ss,sl,&cuda_stream,"active_slots")?;
-        let pointer_table_ptr=table_ptr as *const u64;
-        let keep_rows_ptr=keep_ptr as *const u32;
-        let active_slots_ptr=slot_ptr as *const u32;
+        let table_count = layers
+            .len()
+            .checked_mul(6)
+            .ok_or_else(|| candle::Error::msg("GDN transition pointer count overflow"))?;
+        let pointers = pointer_segments
+            .into_iter()
+            .flatten()
+            .map(|ptr| ptr as i64)
+            .collect::<Vec<_>>();
+        let pointer_table = Tensor::from_vec(pointers, table_count, device)?;
+        let (ts, tl) = pointer_table.storage_and_layout();
+        let (ks, kl) = keep_rows.storage_and_layout();
+        let (ss, sl) = active_slots.storage_and_layout();
+        let (table_ptr, table_guard) =
+            cuda_read_ptr_with_guard::<i64>(&ts, tl, &cuda_stream, "pointer_table")?;
+        let (keep_ptr, keep_guard) =
+            cuda_read_ptr_with_guard::<u32>(&ks, kl, &cuda_stream, "keep_rows")?;
+        let (slot_ptr, slot_guard) =
+            cuda_read_ptr_with_guard::<u32>(&ss, sl, &cuda_stream, "active_slots")?;
+        let pointer_table_ptr = table_ptr as *const u64;
+        let keep_rows_ptr = keep_ptr as *const u32;
+        let active_slots_ptr = slot_ptr as *const u32;
         let stream = cuda_stream.cu_stream() as i64;
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use transaction_dynamic as tx;
-            unsafe{tx::launch(tx::Kind::Commit,device,activation_tensor_dtype,recurrent_dtype,
-                &pointer_table,table_ptr,Some((keep_rows,keep_ptr)),active_slots,slot_ptr,
-                &[layers.len(),batch_size,seq_len,num_k_heads,num_v_heads,head_k_dim,head_v_dim,
-                    conv_dim,conv_width,usize::from(tiled_v_heads),usize::from(value_major),minimum_capacity])?;}
+            unsafe {
+                tx::launch(
+                    tx::Kind::Commit,
+                    device,
+                    activation_tensor_dtype,
+                    recurrent_dtype,
+                    &pointer_table,
+                    table_ptr,
+                    Some((keep_rows, keep_ptr)),
+                    active_slots,
+                    slot_ptr,
+                    &[
+                        layers.len(),
+                        batch_size,
+                        seq_len,
+                        num_k_heads,
+                        num_v_heads,
+                        head_k_dim,
+                        head_v_dim,
+                        conv_dim,
+                        conv_width,
+                        usize::from(tiled_v_heads),
+                        usize::from(value_major),
+                        minimum_capacity,
+                    ],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -5386,7 +5805,10 @@ pub fn speculative_transition_commit_batched_cuda(
                 stream,
             );
         }
-        drop(slot_guard);drop(keep_guard);drop(table_guard);drop(pointer_guards);
+        drop(slot_guard);
+        drop(keep_guard);
+        drop(table_guard);
+        drop(pointer_guards);
         if let Some(timer) = phase_timer {
             timer.finish("gdn_transition_commit", batch_size, seq_len)?;
         }
@@ -5635,10 +6057,31 @@ pub fn speculative_transition_stage_batched_cuda(
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use transaction_dynamic as tx;
-            unsafe{tx::launch(tx::Kind::Stage,device,activation_tensor_dtype,DType::F32,
-                &pointer_table,pointer_table_ptr,Some((keep_rows,keep_rows_ptr)),destination_slots,destination_slots_ptr,
-                &[layers.len(),batch_size,seq_len,max_rows,destination_capacity,num_k_heads,num_v_heads,
-                    head_k_dim,head_v_dim,conv_dim])?;}
+            unsafe {
+                tx::launch(
+                    tx::Kind::Stage,
+                    device,
+                    activation_tensor_dtype,
+                    DType::F32,
+                    &pointer_table,
+                    pointer_table_ptr,
+                    Some((keep_rows, keep_rows_ptr)),
+                    destination_slots,
+                    destination_slots_ptr,
+                    &[
+                        layers.len(),
+                        batch_size,
+                        seq_len,
+                        max_rows,
+                        destination_capacity,
+                        num_k_heads,
+                        num_v_heads,
+                        head_k_dim,
+                        head_v_dim,
+                        conv_dim,
+                    ],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -5811,9 +6254,20 @@ pub fn pending_transition_publish_batched_cuda(
     #[cfg(feature = "dkr-static-closure-probe")]
     {
         use transaction_dynamic as tx;
-        unsafe{tx::launch(tx::Kind::Publish,device,DType::F32,DType::F32,
-            &pointer_table,pointer_table_ptr,Some((keep_rows,keep_rows_ptr)),destination_slots,destination_slots_ptr,
-            &[layers.len(),batch_size,max_rows,destination_capacity])?;}
+        unsafe {
+            tx::launch(
+                tx::Kind::Publish,
+                device,
+                DType::F32,
+                DType::F32,
+                &pointer_table,
+                pointer_table_ptr,
+                Some((keep_rows, keep_rows_ptr)),
+                destination_slots,
+                destination_slots_ptr,
+                &[layers.len(), batch_size, max_rows, destination_capacity],
+            )?;
+        }
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     unsafe {
@@ -6081,10 +6535,33 @@ pub fn pending_transition_apply_batched_cuda(apply: GdnPendingTransitionApply<'_
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use transaction_dynamic as tx;
-            unsafe{tx::launch(tx::Kind::Apply,device,activation_tensor_dtype,recurrent_dtype,
-                &pointer_table,pointer_table_ptr,None,active_slots,active_slots_ptr,
-                &[layers.len(),batch_size,max_rows,capacity,num_k_heads,num_v_heads,head_k_dim,head_v_dim,
-                    conv_dim,conv_width,usize::from(tiled_v_heads),conv_blocks])?;}
+            unsafe {
+                tx::launch(
+                    tx::Kind::Apply,
+                    device,
+                    activation_tensor_dtype,
+                    recurrent_dtype,
+                    &pointer_table,
+                    pointer_table_ptr,
+                    None,
+                    active_slots,
+                    active_slots_ptr,
+                    &[
+                        layers.len(),
+                        batch_size,
+                        max_rows,
+                        capacity,
+                        num_k_heads,
+                        num_v_heads,
+                        head_k_dim,
+                        head_v_dim,
+                        conv_dim,
+                        conv_width,
+                        usize::from(tiled_v_heads),
+                        conv_blocks,
+                    ],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -6168,7 +6645,7 @@ pub fn rmsnorm_gated_cuda(
     eps: f64,
     activation: GdnGateActivation,
 ) -> Result<Tensor> {
-    use candle::cuda_backend::cudarc::driver::{DevicePtr,DevicePtrMut};
+    use candle::cuda_backend::cudarc::driver::{DevicePtr, DevicePtrMut};
     use candle_core as candle;
     use core::ffi::c_void;
 
@@ -6184,8 +6661,12 @@ pub fn rmsnorm_gated_cuda(
     ) -> Result<Tensor> {
         let weight = weight.contiguous()?;
         let hidden_dim = weight.dims1()?;
-        if hidden_dim==0||x.dtype()!=gate.dtype()||x.dtype()!=weight.dtype()
-            ||!x.device().same_device(gate.device())||!x.device().same_device(weight.device()){
+        if hidden_dim == 0
+            || x.dtype() != gate.dtype()
+            || x.dtype() != weight.dtype()
+            || !x.device().same_device(gate.device())
+            || !x.device().same_device(weight.device())
+        {
             candle_core::bail!("GDN gated norm dtype/device contract");
         }
         let dev = x.device().as_cuda_device()?;
@@ -6217,60 +6698,80 @@ pub fn rmsnorm_gated_cuda(
         };
         let weight_offset = weight_l.start_offset();
 
-        let rows = dims[0].checked_mul(dims[1]).and_then(|v|v.checked_mul(dims[2]))
-            .ok_or_else(||candle_core::Error::msg("GDN norm rows overflow"))?;
-        let count=rows.checked_mul(hidden_dim).ok_or_else(||candle_core::Error::msg("GDN norm size overflow"))?;
-        if rows==0{return Tensor::zeros(x.shape(),x.dtype(),x.device());}
+        let rows = dims[0]
+            .checked_mul(dims[1])
+            .and_then(|v| v.checked_mul(dims[2]))
+            .ok_or_else(|| candle_core::Error::msg("GDN norm rows overflow"))?;
+        let count = rows
+            .checked_mul(hidden_dim)
+            .ok_or_else(|| candle_core::Error::msg("GDN norm size overflow"))?;
+        if rows == 0 {
+            return Tensor::zeros(x.shape(), x.dtype(), x.device());
+        }
         let mut output_buf = unsafe { dev.alloc::<T>(count) }?;
         #[cfg(feature = "dkr-static-closure-probe")]
         {
             use crate::cuda::attention_prep_dynamic as ap;
-            let stream=dev.cuda_stream();
-            let (xp,_xg)=x_s.device_ptr(&stream);
-            let (gp,_gg)=gate_s.device_ptr(&stream);
-            let (wp,_wg)=weight_s.device_ptr(&stream);
-            let (yp,_yg)=output_buf.device_ptr_mut(&stream);
-            let size=std::mem::size_of::<T>();
-            let shifted=|p:u64,o:usize|->Result<u64>{
-                o.checked_mul(size).and_then(|v|p.checked_add(v as u64))
-                    .ok_or_else(||candle_core::Error::msg("GDN norm pointer overflow"))
+            let stream = dev.cuda_stream();
+            let (xp, _xg) = x_s.device_ptr(&stream);
+            let (gp, _gg) = gate_s.device_ptr(&stream);
+            let (wp, _wg) = weight_s.device_ptr(&stream);
+            let (yp, _yg) = output_buf.device_ptr_mut(&stream);
+            let size = std::mem::size_of::<T>();
+            let shifted = |p: u64, o: usize| -> Result<u64> {
+                o.checked_mul(size)
+                    .and_then(|v| p.checked_add(v as u64))
+                    .ok_or_else(|| candle_core::Error::msg("GDN norm pointer overflow"))
             };
-            ap::gdn_norm(x.device(),x.dtype(),[ap::span(x_l)?,ap::span(gate_l)?,hidden_dim,count],
-                [shifted(xp,x_offset)?,shifted(gp,gate_offset)?,shifted(wp,weight_offset)?,yp],
-                dims,x_stride,gate_stride,eps as f32,activation.sigmoid_flag())?;
+            ap::gdn_norm(
+                x.device(),
+                x.dtype(),
+                [ap::span(x_l)?, ap::span(gate_l)?, hidden_dim, count],
+                [
+                    shifted(xp, x_offset)?,
+                    shifted(gp, gate_offset)?,
+                    shifted(wp, weight_offset)?,
+                    yp,
+                ],
+                dims,
+                x_stride,
+                gate_stride,
+                eps as f32,
+                activation.sigmoid_flag(),
+            )?;
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         {
-        let stream = dev.cuda_stream().cu_stream() as i64;
+            let stream = dev.cuda_stream().cu_stream() as i64;
 
-        crate::cuda::check_launch("gdn_rmsnorm_gated", unsafe {
-            crate::cuda::ffi::gdn_rmsnorm_gated(&crate::cuda::abi::GdnRmsNormGatedParams {
-                x: x_s.slice(x_offset..).device_ptr(x_s.stream()).0 as *const c_void,
-                gate: gate_s.slice(gate_offset..).device_ptr(gate_s.stream()).0 as *const c_void,
-                weight: weight_s
-                    .slice(weight_offset..)
-                    .device_ptr(weight_s.stream())
-                    .0 as *const c_void,
-                output: output_buf.device_ptr(output_buf.stream()).0 as *mut c_void,
-                rows: rows as i32,
-                hidden_dim: hidden_dim as i32,
-                outer_dim_1: dims[1] as i32,
-                outer_dim_2: dims[2] as i32,
-                x_stride_0: x_stride[0] as i64,
-                x_stride_1: x_stride[1] as i64,
-                x_stride_2: x_stride[2] as i64,
-                x_stride_3: x_stride[3] as i64,
-                gate_stride_0: gate_stride[0] as i64,
-                gate_stride_1: gate_stride[1] as i64,
-                gate_stride_2: gate_stride[2] as i64,
-                gate_stride_3: gate_stride[3] as i64,
-                eps: eps as f32,
-                sigmoid_gate: activation.sigmoid_flag(),
-                dtype: dtype_code,
-                stream,
-            })
-        })?;
-
+            crate::cuda::check_launch("gdn_rmsnorm_gated", unsafe {
+                crate::cuda::ffi::gdn_rmsnorm_gated(&crate::cuda::abi::GdnRmsNormGatedParams {
+                    x: x_s.slice(x_offset..).device_ptr(x_s.stream()).0 as *const c_void,
+                    gate: gate_s.slice(gate_offset..).device_ptr(gate_s.stream()).0
+                        as *const c_void,
+                    weight: weight_s
+                        .slice(weight_offset..)
+                        .device_ptr(weight_s.stream())
+                        .0 as *const c_void,
+                    output: output_buf.device_ptr(output_buf.stream()).0 as *mut c_void,
+                    rows: rows as i32,
+                    hidden_dim: hidden_dim as i32,
+                    outer_dim_1: dims[1] as i32,
+                    outer_dim_2: dims[2] as i32,
+                    x_stride_0: x_stride[0] as i64,
+                    x_stride_1: x_stride[1] as i64,
+                    x_stride_2: x_stride[2] as i64,
+                    x_stride_3: x_stride[3] as i64,
+                    gate_stride_0: gate_stride[0] as i64,
+                    gate_stride_1: gate_stride[1] as i64,
+                    gate_stride_2: gate_stride[2] as i64,
+                    gate_stride_3: gate_stride[3] as i64,
+                    eps: eps as f32,
+                    sigmoid_gate: activation.sigmoid_flag(),
+                    dtype: dtype_code,
+                    stream,
+                })
+            })?;
         }
         let output_storage = candle::CudaStorage::wrap_cuda_slice(output_buf, dev.clone());
         Ok(Tensor::from((
@@ -6355,9 +6856,11 @@ pub(crate) fn rmsnorm_gated_quantized_cuda(
     #[cfg(feature = "dkr-static-closure-probe")]
     {
         use preparation_dynamic as p;
-        p::n(normalized_rows)?;p::n(layout.groups)?;p::n(layout.scale_stride_m)?;
-        p::n(p::mul(dims[1],dims[2])?)?;
-        if normalized_rows==0||!((eps as f32).is_finite()) {
+        p::n(normalized_rows)?;
+        p::n(layout.groups)?;
+        p::n(layout.scale_stride_m)?;
+        p::n(p::mul(dims[1], dims[2])?)?;
+        if normalized_rows == 0 || !((eps as f32).is_finite()) {
             candle::bail!("invalid GDN FP8 launch geometry or epsilon");
         }
     }
@@ -6368,27 +6871,60 @@ pub(crate) fn rmsnorm_gated_quantized_cuda(
 
     #[cfg(feature = "dkr-static-closure-probe")]
     {
-        use preparation_dynamic as p;
         use candle::cuda_backend::cudarc::driver::DevicePtrMut;
-        let stream=dev.cuda_stream();
-        let (xp,_xg)=x_storage.device_ptr(&stream);
-        let (gp,_gg)=gate_storage.device_ptr(&stream);
-        let (wp,_wg)=weight_storage.device_ptr(&stream);
-        let (op,_og)=output.device_ptr_mut(&stream);
-        let (sp,_sg)=scales.device_ptr_mut(&stream);
-        let (xp,gp,wp)=(p::shifted(xp,x_layout,2)?,p::shifted(gp,gate_layout,2)?,p::shifted(wp,weight_layout,2)?);
-        let rows4=normalized_rows>=1024&&p::dense_rows(normalized_rows,dims,x_stride)
-            &&p::dense_rows(normalized_rows,dims,gate_stride)&&xp%16==0&&gp%16==0&&wp%16==0;
-        let pointers=[(xp,p::span(x_layout)?,p::E::Bf16),(gp,p::span(gate_layout)?,p::E::Bf16),
-            (wp,head_v_dim,p::E::Bf16),(op,layout.quantized_elements(),p::E::Fp8E4m3),(sp,layout.scale_elements,p::E::F32)];
-        let mut args=vec![p::n(normalized_rows)?,p::n(layout.groups)?,p::n(layout.scale_stride_m)?,p::S::I32(layout.scale_layout_code)];
-        if !rows4{
-            args.extend([p::n(dims[1])?,p::n(dims[2])?]);
-            for v in x_stride.into_iter().chain(gate_stride){args.push(p::stride(v)?);}
+        use preparation_dynamic as p;
+        let stream = dev.cuda_stream();
+        let (xp, _xg) = x_storage.device_ptr(&stream);
+        let (gp, _gg) = gate_storage.device_ptr(&stream);
+        let (wp, _wg) = weight_storage.device_ptr(&stream);
+        let (op, _og) = output.device_ptr_mut(&stream);
+        let (sp, _sg) = scales.device_ptr_mut(&stream);
+        let (xp, gp, wp) = (
+            p::shifted(xp, x_layout, 2)?,
+            p::shifted(gp, gate_layout, 2)?,
+            p::shifted(wp, weight_layout, 2)?,
+        );
+        let rows4 = normalized_rows >= 1024
+            && p::dense_rows(normalized_rows, dims, x_stride)
+            && p::dense_rows(normalized_rows, dims, gate_stride)
+            && xp % 16 == 0
+            && gp % 16 == 0
+            && wp % 16 == 0;
+        let pointers = [
+            (xp, p::span(x_layout)?, p::E::Bf16),
+            (gp, p::span(gate_layout)?, p::E::Bf16),
+            (wp, head_v_dim, p::E::Bf16),
+            (op, layout.quantized_elements(), p::E::Fp8E4m3),
+            (sp, layout.scale_elements, p::E::F32),
+        ];
+        let mut args = vec![
+            p::n(normalized_rows)?,
+            p::n(layout.groups)?,
+            p::n(layout.scale_stride_m)?,
+            p::S::I32(layout.scale_layout_code),
+        ];
+        if !rows4 {
+            args.extend([p::n(dims[1])?, p::n(dims[2])?]);
+            for v in x_stride.into_iter().chain(gate_stride) {
+                args.push(p::stride(v)?);
+            }
         }
-        args.extend([p::S::F32(eps as f32),p::S::I32(activation.sigmoid_flag())]);
-        let (op,block,tile)=if rows4{("gdn.fp8.rows4.v1",[32,1,1],4)}else{("gdn.fp8.warp.v1",[32,8,1],8)};
-        unsafe{p::launch(x.device(),op,&pointers,&args,p::grid(normalized_rows.div_ceil(tile),1)?,block)?;}
+        args.extend([p::S::F32(eps as f32), p::S::I32(activation.sigmoid_flag())]);
+        let (op, block, tile) = if rows4 {
+            ("gdn.fp8.rows4.v1", [32, 1, 1], 4)
+        } else {
+            ("gdn.fp8.warp.v1", [32, 8, 1], 8)
+        };
+        unsafe {
+            p::launch(
+                x.device(),
+                op,
+                &pointers,
+                &args,
+                p::grid(normalized_rows.div_ceil(tile), 1)?,
+                block,
+            )?;
+        }
     }
     #[cfg(not(feature = "dkr-static-closure-probe"))]
     crate::cuda::check_launch("gdn_rmsnorm_gated_quantized_bf16", unsafe {
@@ -6480,12 +7016,22 @@ pub fn fused_gdn_gating_cuda(
         let num_heads = a_log.elem_count();
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            if total_elements==0||num_heads==0||total_elements%num_heads!=0||total_elements>i32::MAX as usize||
-                a.dims()!=b.dims()||dt_bias.elem_count()!=num_heads{
+            if total_elements == 0
+                || num_heads == 0
+                || total_elements % num_heads != 0
+                || total_elements > i32::MAX as usize
+                || a.dims() != b.dims()
+                || dt_bias.elem_count() != num_heads
+            {
                 candle::bail!("invalid GDN gating dimensions");
             }
-            for (t,dt) in [(b,b.dtype()),(a,b.dtype()),(a_log,DType::F32),(dt_bias,DType::F32)]{
-                if !t.is_contiguous()||t.dtype()!=dt||!t.device().same_device(b.device()){
+            for (t, dt) in [
+                (b, b.dtype()),
+                (a, b.dtype()),
+                (a_log, DType::F32),
+                (dt_bias, DType::F32),
+            ] {
+                if !t.is_contiguous() || t.dtype() != dt || !t.device().same_device(b.device()) {
                     candle::bail!("GDN gating requires contiguous compatible tensors");
                 }
             }
@@ -6528,22 +7074,34 @@ pub fn fused_gdn_gating_cuda(
 
         #[cfg(feature = "dkr-static-closure-probe")]
         {
-            use preparation_dynamic as p;
             use candle::cuda_backend::cudarc::driver::DevicePtrMut;
-            let stream=dev.cuda_stream();
-            let dt=p::dt(b.dtype())?;
-            let (bp,_bg)=b_s.device_ptr(&stream);
-            let (ap,_ag)=a_s.device_ptr(&stream);
-            let (lp,_lg)=alog_s.device_ptr(&stream);
-            let (dp,_dg)=dtb_s.device_ptr(&stream);
-            let (betap,_betag)=beta_buf.device_ptr_mut(&stream);
-            let (gp,_gg)=g_buf.device_ptr_mut(&stream);
-            let size=std::mem::size_of::<T>();
-            unsafe{p::launch(b.device(),"gdn.gating.v1",
-                &[(p::shifted(bp,b_l,size)?,total_elements,dt),(p::shifted(ap,a_l,size)?,total_elements,dt),
-                  (p::shifted(lp,alog_l,4)?,num_heads,p::E::F32),(p::shifted(dp,dtb_l,4)?,num_heads,p::E::F32),
-                  (betap,total_elements,dt),(gp,total_elements,dt)],
-                &[p::n(total_elements)?,p::n(num_heads)?],p::grid(total_elements.div_ceil(256),1)?,[256,1,1])?;}
+            use preparation_dynamic as p;
+            let stream = dev.cuda_stream();
+            let dt = p::dt(b.dtype())?;
+            let (bp, _bg) = b_s.device_ptr(&stream);
+            let (ap, _ag) = a_s.device_ptr(&stream);
+            let (lp, _lg) = alog_s.device_ptr(&stream);
+            let (dp, _dg) = dtb_s.device_ptr(&stream);
+            let (betap, _betag) = beta_buf.device_ptr_mut(&stream);
+            let (gp, _gg) = g_buf.device_ptr_mut(&stream);
+            let size = std::mem::size_of::<T>();
+            unsafe {
+                p::launch(
+                    b.device(),
+                    "gdn.gating.v1",
+                    &[
+                        (p::shifted(bp, b_l, size)?, total_elements, dt),
+                        (p::shifted(ap, a_l, size)?, total_elements, dt),
+                        (p::shifted(lp, alog_l, 4)?, num_heads, p::E::F32),
+                        (p::shifted(dp, dtb_l, 4)?, num_heads, p::E::F32),
+                        (betap, total_elements, dt),
+                        (gp, total_elements, dt),
+                    ],
+                    &[p::n(total_elements)?, p::n(num_heads)?],
+                    p::grid(total_elements.div_ceil(256), 1)?,
+                    [256, 1, 1],
+                )?;
+            }
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {

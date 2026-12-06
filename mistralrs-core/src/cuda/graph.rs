@@ -1,7 +1,7 @@
 use candle_core::cuda_backend::cudarc::driver::DevicePtr;
-use candle_core::{DType, Result, Storage, Tensor};
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle_core::Layout;
+use candle_core::{DType, Result, Storage, Tensor};
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 fn launch(
@@ -206,7 +206,6 @@ pub fn copy_tensor(src: &Tensor, dst: &Tensor) -> Result<()> {
     Ok(())
 }
 
-
 // The strict route intentionally uses only DtoD driver copies. Arbitrary
 // Candle pitches do not carry a cuMemAllocPitch provenance guarantee.
 // No attempt/retry with cuMemcpy2DAsync inside a live graph capture.
@@ -215,14 +214,18 @@ pub fn copy_tensor(src: &Tensor, dst: &Tensor) -> Result<()> {
     use candle_core::cuda_backend::cudarc::driver::{result, DeviceSlice};
     use mistralrs_kernel_runtime::graph_copy_geometry::CopyGeometry;
 
-    if src.shape() != dst.shape() || src.dtype() != dst.dtype() ||
-        !src.device().is_cuda() || !src.device().same_device(dst.device()) {
+    if src.shape() != dst.shape()
+        || src.dtype() != dst.dtype()
+        || !src.device().is_cuda()
+        || !src.device().same_device(dst.device())
+    {
         candle_core::bail!("CUDA graph copy expected matching tensors on the same CUDA device");
     }
     let stream = src.device().as_cuda_device()?.cuda_stream();
     let dst_stream = dst.device().as_cuda_device()?.cuda_stream();
-    if !std::sync::Arc::ptr_eq(stream.context(), dst_stream.context()) ||
-        stream.cu_stream() != dst_stream.cu_stream() {
+    if !std::sync::Arc::ptr_eq(stream.context(), dst_stream.context())
+        || stream.cu_stream() != dst_stream.cu_stream()
+    {
         candle_core::bail!("CUDA graph copy requires the same context and stream");
     }
     let (src_storage, src_layout) = src.storage_and_layout();
@@ -238,25 +241,38 @@ pub fn copy_tensor(src: &Tensor, dst: &Tensor) -> Result<()> {
             let s = src_storage.as_cuda_slice::<$ty>()?;
             let d = dst_storage.as_cuda_slice::<$ty>()?;
             let geometry = CopyGeometry::new(
-                src_layout.dims(), src_layout.stride(), dst_layout.stride(),
-                src_layout.start_offset(), dst_layout.start_offset(),
-                s.len(), d.len(), std::mem::size_of::<$ty>(),
-            ).map_err(|e| candle_core::Error::msg(e.to_string()))?;
-            if geometry.is_empty() { return Ok(()); }
+                src_layout.dims(),
+                src_layout.stride(),
+                dst_layout.stride(),
+                src_layout.start_offset(),
+                dst_layout.start_offset(),
+                s.len(),
+                d.len(),
+                std::mem::size_of::<$ty>(),
+            )
+            .map_err(|e| candle_core::Error::msg(e.to_string()))?;
+            if geometry.is_empty() {
+                return Ok(());
+            }
             // The graph buffer owner retains the destination allocation and
             // exclusively schedules writes on this stream, including replay.
             // DevicePtr guards remain live through submission. In capture,
             // the existing caller disables event tracking and owns lifetimes.
-            if !std::sync::Arc::ptr_eq(s.stream().context(), stream.context()) ||
-                !std::sync::Arc::ptr_eq(d.stream().context(), stream.context()) ||
-                s.stream().cu_stream() != stream.cu_stream() ||
-                d.stream().cu_stream() != stream.cu_stream() {
+            if !std::sync::Arc::ptr_eq(s.stream().context(), stream.context())
+                || !std::sync::Arc::ptr_eq(d.stream().context(), stream.context())
+                || s.stream().cu_stream() != stream.cu_stream()
+                || d.stream().cu_stream() != stream.cu_stream()
+            {
                 candle_core::bail!("CUDA graph copy allocation stream/context mismatch");
             }
-            stream.context().bind_to_thread().map_err(candle_core::Error::wrap)?;
+            stream
+                .context()
+                .bind_to_thread()
+                .map_err(candle_core::Error::wrap)?;
             let (src_ptr, src_guard) = s.device_ptr(&stream);
             let (dst_ptr, dst_guard) = d.device_ptr(&stream);
-            let bound = geometry.bind(src_ptr, dst_ptr)
+            let bound = geometry
+                .bind(src_ptr, dst_ptr)
                 .map_err(|e| candle_core::Error::msg(e.to_string()))?;
             if let Some(bound) = bound {
                 for (src_addr, dst_addr, bytes) in bound.rows() {
@@ -264,8 +280,10 @@ pub fn copy_tensor(src: &Tensor, dst: &Tensor) -> Result<()> {
                     // non-overlap, same context/stream, and caller-owned graph
                     // buffer lifetime. On error, return immediately; capture
                     // owner must discard the graph, never retry a partial copy.
-                    unsafe { result::memcpy_dtod_async(dst_addr, src_addr, bytes, stream.cu_stream()) }
-                        .map_err(candle_core::Error::wrap)?;
+                    unsafe {
+                        result::memcpy_dtod_async(dst_addr, src_addr, bytes, stream.cu_stream())
+                    }
+                    .map_err(candle_core::Error::wrap)?;
                 }
             }
             drop(dst_guard);

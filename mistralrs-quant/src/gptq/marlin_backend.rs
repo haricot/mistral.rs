@@ -2,12 +2,12 @@
 use crate::utils::slice_ptr;
 
 #[cfg(not(feature = "dkr-static-closure-probe"))]
-use super::marlin_ffi::{
-    marlin_awq_4bit_bf16, marlin_awq_4bit_f16,
-    marlin_gptq_4bit_bf16, marlin_gptq_4bit_f16, HAVE_MARLIN_KERNELS,
-};
-#[cfg(not(feature = "dkr-static-closure-probe"))]
 use super::marlin_ffi::{awq_marlin_repack, gptq_marlin_repack};
+#[cfg(not(feature = "dkr-static-closure-probe"))]
+use super::marlin_ffi::{
+    marlin_awq_4bit_bf16, marlin_awq_4bit_f16, marlin_gptq_4bit_bf16, marlin_gptq_4bit_f16,
+    HAVE_MARLIN_KERNELS,
+};
 #[cfg(not(feature = "dkr-static-closure-probe"))]
 use candle::backend::BackendStorage;
 #[cfg(not(feature = "dkr-static-closure-probe"))]
@@ -360,5 +360,5 @@ pub fn marlin_weight_repack(
     bits: i32,
     is_awq: bool,
 ) -> Result<Tensor> {
-    super::marlin_repack_dynamic::repack(qweight,perm.as_ref(),size_k,bits,is_awq)
+    super::marlin_repack_dynamic::repack(qweight, perm.as_ref(), size_k, bits, is_awq)
 }

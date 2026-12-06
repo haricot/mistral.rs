@@ -186,7 +186,9 @@ pub(crate) fn copy_rows(src: &Tensor, dst: &Tensor, dst_rows: &Tensor) -> Result
     if src.dtype() != dst.dtype() || dst_rows.dtype() != DType::U32 {
         candle_core::bail!(
             "indexed row copy dtype mismatch: src={:?}, dst={:?}, rows={:?}",
-            src.dtype(), dst.dtype(), dst_rows.dtype()
+            src.dtype(),
+            dst.dtype(),
+            dst_rows.dtype()
         );
     }
     if !src.is_contiguous() || !dst.is_contiguous() || !dst_rows.is_contiguous() {
@@ -255,7 +257,10 @@ mod tests {
                 .prepared_count()
                 .map_err(|error| candle_core::Error::msg(error.to_string()))?;
             assert_eq!(prepared_before, prepared_after);
-            assert_eq!(plans_before, THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len()));
+            assert_eq!(
+                plans_before,
+                THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len())
+            );
             device.synchronize()?;
             assert_eq!(dst.to_dtype(DType::F32)?.to_vec2::<f32>()?, expected);
         }

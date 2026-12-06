@@ -13,7 +13,11 @@ mod ffi;
 pub(crate) mod gated_mix;
 pub(crate) mod group;
 mod nvfp4_blocks;
-#[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+#[cfg(all(
+    feature = "cuda",
+    has_marlin_kernels,
+    not(feature = "dkr-static-closure-probe")
+))]
 mod packed_affine;
 pub(crate) mod quantize;
 mod weight_source;
@@ -38,7 +42,11 @@ use candle_core::{
 };
 use candle_nn::{Linear, Module};
 use safetensors::tensor::Dtype;
-#[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+#[cfg(all(
+    feature = "cuda",
+    has_marlin_kernels,
+    not(feature = "dkr-static-closure-probe")
+))]
 use std::sync::OnceLock;
 use std::sync::{atomic::AtomicUsize, Arc};
 
@@ -51,12 +59,20 @@ use crate::{
 #[cfg(feature = "cuda")]
 pub(crate) const GGUF_AFFINE_MIN_BATCH: usize = 8;
 
-#[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+#[cfg(all(
+    feature = "cuda",
+    has_marlin_kernels,
+    not(feature = "dkr-static-closure-probe")
+))]
 pub(crate) fn gguf_affine_budget_bytes(device: &Device, dtype: DType) -> usize {
     packed_affine::budget_bytes(device, dtype)
 }
 
-#[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+#[cfg(all(
+    feature = "cuda",
+    has_marlin_kernels,
+    not(feature = "dkr-static-closure-probe")
+))]
 pub(crate) fn gguf_affine_reserved_bytes(device: &Device, dtype: DType) -> usize {
     packed_affine::reserved_bytes(device, dtype)
 }
@@ -66,9 +82,17 @@ pub struct GgufMatMul {
     pub(crate) w: QMatMul,
     pub(crate) b: Option<Tensor>,
     stats: crate::ImatrixLayerStats,
-    #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+    #[cfg(all(
+        feature = "cuda",
+        has_marlin_kernels,
+        not(feature = "dkr-static-closure-probe")
+    ))]
     packed_affine: OnceLock<Option<Arc<packed_affine::PackedAffine>>>,
-    #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+    #[cfg(all(
+        feature = "cuda",
+        has_marlin_kernels,
+        not(feature = "dkr-static-closure-probe")
+    ))]
     _gguf_affine_reservation: Option<packed_affine::Reservation>,
 }
 
@@ -165,15 +189,27 @@ impl GgufMatMul {
     }
 
     fn from_parts(w: QMatMul, b: Option<Tensor>, stats: crate::ImatrixLayerStats) -> Self {
-        #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+        #[cfg(all(
+            feature = "cuda",
+            has_marlin_kernels,
+            not(feature = "dkr-static-closure-probe")
+        ))]
         let reservation = packed_affine::Reservation::new(&w);
         Self {
             w,
             b,
             stats,
-            #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+            #[cfg(all(
+                feature = "cuda",
+                has_marlin_kernels,
+                not(feature = "dkr-static-closure-probe")
+            ))]
             packed_affine: OnceLock::new(),
-            #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+            #[cfg(all(
+                feature = "cuda",
+                has_marlin_kernels,
+                not(feature = "dkr-static-closure-probe")
+            ))]
             _gguf_affine_reservation: reservation,
         }
     }
@@ -366,17 +402,25 @@ impl GgufMatMul {
         if !self.uses_fast_mmvq() || !matches!(a.dtype(), DType::BF16 | DType::F16 | DType::F32) {
             return Ok(None);
         }
-        let Some((_, batch_dims)) = a.dims().split_last() else { return Ok(None); };
-        let rows = batch_dims.iter().try_fold(1usize, |v, &d| v.checked_mul(d))
+        let Some((_, batch_dims)) = a.dims().split_last() else {
+            return Ok(None);
+        };
+        let rows = batch_dims
+            .iter()
+            .try_fold(1usize, |v, &d| v.checked_mul(d))
             .ok_or_else(|| candle_core::Error::msg("GGUF batch overflows"))?;
-        if rows == 0 { return Ok(None); }
-        let QMatMul::QTensor(q) = &self.w else { unreachable!() };
+        if rows == 0 {
+            return Ok(None);
+        }
+        let QMatMul::QTensor(q) = &self.w else {
+            unreachable!()
+        };
         if rows <= fast_mmvq::MMVQ_MAX_BATCH {
-            return Ok(Some(fast_mmvq::plain(q,a)?));
+            return Ok(Some(fast_mmvq::plain(q, a)?));
         }
         // The SM61 typed prefill path deliberately rejects unsupported K
         // instead of silently switching to a static or dense-weight backend.
-        Ok(Some(fast_mmq::plain(q,a)?))
+        Ok(Some(fast_mmq::plain(q, a)?))
     }
 
     #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
@@ -406,7 +450,11 @@ impl GgufMatMul {
         Ok(None)
     }
 
-    #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+    #[cfg(all(
+        feature = "cuda",
+        has_marlin_kernels,
+        not(feature = "dkr-static-closure-probe")
+    ))]
     fn packed_affine_for(
         &self,
         flat_batch: usize,
@@ -449,7 +497,11 @@ impl GgufMatMul {
         Ok(Some(packed))
     }
 
-    #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+    #[cfg(all(
+        feature = "cuda",
+        has_marlin_kernels,
+        not(feature = "dkr-static-closure-probe")
+    ))]
     fn packed_affine(&self, a: &Tensor) -> Result<Option<&Arc<packed_affine::PackedAffine>>> {
         let Some((&_, batch_dims)) = a.dims().split_last() else {
             return Ok(None);
@@ -464,7 +516,11 @@ impl GgufMatMul {
         self.packed_affine_for(flat_batch, dtype, a.device())
     }
 
-    #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+    #[cfg(all(
+        feature = "cuda",
+        has_marlin_kernels,
+        not(feature = "dkr-static-closure-probe")
+    ))]
     fn packed_affine_forward(&self, a: &Tensor) -> Result<Option<Tensor>> {
         let Some(packed) = self.packed_affine(a)? else {
             return Ok(None);
@@ -542,7 +598,11 @@ impl QuantMethod for GgufMatMul {
 
     fn forward_raw(&self, a: &Tensor) -> Result<Tensor> {
         self.stats.process(a)?;
-        #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+        #[cfg(all(
+            feature = "cuda",
+            has_marlin_kernels,
+            not(feature = "dkr-static-closure-probe")
+        ))]
         {
             if let Some(out) = self.packed_affine_forward(a)? {
                 return self.add_bias(out);
@@ -640,7 +700,11 @@ impl QuantMethod for GgufMatMul {
                 return None;
             }
         }
-        #[cfg(all(feature = "cuda", has_marlin_kernels, not(feature = "dkr-static-closure-probe")))]
+        #[cfg(all(
+            feature = "cuda",
+            has_marlin_kernels,
+            not(feature = "dkr-static-closure-probe")
+        ))]
         if matches!(
             &self.w,
             QMatMul::QTensor(q)
@@ -971,7 +1035,7 @@ mod tests {
         assert!(layer.uses_fast_mmvq());
         // Compare typed MMQ against the independent dequantized reference.
         for rows in [17usize] {
-            let x = Tensor::ones((rows,TEST_EMBEDDING_DIM),DType::F32,&device)?;
+            let x = Tensor::ones((rows, TEST_EMBEDDING_DIM), DType::F32, &device)?;
             let actual = layer.forward_raw(&x)?;
             let expected = x.matmul(&layer.dequantize_w()?.t()?)?;
             let diff = (actual - expected)?.abs()?.max_all()?.to_scalar::<f32>()?;

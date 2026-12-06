@@ -914,17 +914,16 @@ impl QuantMethod for BlockwiseFP8Linear {
             feature = "cuda",
             any(feature = "dkr-quant-gemv", feature = "dkr-quant-gemm")
         ))]
-        if x.device().is_cuda()
-            && matches!(x.dtype(), DType::F16 | DType::BF16)
-            && x.rank() >= 2
-        {
+        if x.device().is_cuda() && matches!(x.dtype(), DType::F16 | DType::BF16) && x.rank() >= 2 {
             let orig_dims = x.dims().to_vec();
             let input_2d = if orig_dims.len() > 2 {
                 let k = *orig_dims.last().unwrap();
                 let rows = orig_dims[..orig_dims.len() - 1]
                     .iter()
                     .try_fold(1usize, |rows, dim| rows.checked_mul(*dim))
-                    .ok_or_else(|| candle_core::Error::msg("FP8 DKR input shape overflows usize"))?;
+                    .ok_or_else(|| {
+                        candle_core::Error::msg("FP8 DKR input shape overflows usize")
+                    })?;
                 x.contiguous()?.reshape((rows, k))?
             } else {
                 x.clone()
@@ -933,13 +932,19 @@ impl QuantMethod for BlockwiseFP8Linear {
             #[cfg(feature = "dkr-quant-gemv")]
             if selected.is_none() {
                 selected = crate::quantized_gemv_dynamic::try_fp8(
-                    &input_2d, &self.weight, &self.weight_scale_inv, &self.weight_block_size,
+                    &input_2d,
+                    &self.weight,
+                    &self.weight_scale_inv,
+                    &self.weight_block_size,
                 )?;
             }
             #[cfg(feature = "dkr-quant-gemm")]
             if selected.is_none() {
                 selected = crate::quantized_gemm_dynamic::try_fp8(
-                    &input_2d, &self.weight, &self.weight_scale_inv, &self.weight_block_size,
+                    &input_2d,
+                    &self.weight,
+                    &self.weight_scale_inv,
+                    &self.weight_block_size,
                 )?;
             }
             if let Some(mut output) = selected {
@@ -957,7 +962,9 @@ impl QuantMethod for BlockwiseFP8Linear {
 
         #[cfg(feature = "dkr-static-closure-probe")]
         if x.device().is_cuda() {
-            candle_core::bail!("DKR_STATIC_CLOSURE: FP8 dense signature not admitted (no dense materialization)");
+            candle_core::bail!(
+                "DKR_STATIC_CLOSURE: FP8 dense signature not admitted (no dense materialization)"
+            );
         }
         // Try to use native FP8 GEMM kernel on CUDA
         #[cfg(feature = "cuda")]
@@ -1128,7 +1135,9 @@ impl QuantMethod for BlockwiseFP8Linear {
         }
         #[cfg(feature = "dkr-static-closure-probe")]
         if x.device().is_cuda() {
-            candle_core::bail!("DKR_STATIC_CLOSURE: FP8 routed signature not admitted (no dense materialization)");
+            candle_core::bail!(
+                "DKR_STATIC_CLOSURE: FP8 routed signature not admitted (no dense materialization)"
+            );
         }
         // Try to use native FP8 indexed MoE GEMM kernel on CUDA
         #[cfg(feature = "cuda")]

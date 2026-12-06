@@ -11,17 +11,17 @@ use crate::{
 };
 
 mod csf;
-#[cfg(feature = "dkr-fp4-dequant")]
-pub(crate) mod dequant_dynamic;
 #[cfg(cuda_cutile)]
 mod decode;
+#[cfg(feature = "dkr-fp4-dequant")]
+pub(crate) mod dequant_dynamic;
 pub mod embedding;
+#[cfg(feature = "dkr-nvfp4-gemv")]
+mod gemv_dynamic;
 #[cfg(any(test, all(feature = "cuda", feature = "cuda-legacy-fp4")))]
 mod pascal;
 #[cfg(feature = "cuda")]
 pub(crate) mod portable;
-#[cfg(feature = "dkr-nvfp4-gemv")]
-mod gemv_dynamic;
 #[cfg(cuda_cutile)]
 pub(crate) mod prepare;
 
@@ -276,8 +276,11 @@ impl Nvfp4Layer {
         let dkr_typed_only = false;
         if dkr_typed_only {
             if (!cfg!(feature = "dkr-static-closure-probe") && dims.len() != 2)
-                || parts.activation != Nvfp4ActivationMode::None {
-                candle_core::bail!("DKR NVFP4 typed-only requires W4A16 weights (rank-3 only in closure probe)");
+                || parts.activation != Nvfp4ActivationMode::None
+            {
+                candle_core::bail!(
+                    "DKR NVFP4 typed-only requires W4A16 weights (rank-3 only in closure probe)"
+                );
             }
             if std::env::var("MISTRALRS_DKR_NVFP4_GEMV").as_deref() == Ok("0") {
                 candle_core::bail!("DKR NVFP4 typed-only cannot disable the external GEMV");
@@ -299,7 +302,9 @@ impl Nvfp4Layer {
         let legacy_selected = false;
         #[cfg(feature = "cuda")]
         let portable = match parts.weight.device() {
-            Device::Cuda(device) if !legacy_selected && !dkr_typed_only => use_portable_kernels(device)?,
+            Device::Cuda(device) if !legacy_selected && !dkr_typed_only => {
+                use_portable_kernels(device)?
+            }
             _ => false,
         };
         #[cfg(not(feature = "cuda"))]
@@ -415,7 +420,9 @@ impl Nvfp4Layer {
         };
         #[cfg(cuda_cutile)]
         if layer.parts.weight.device().is_cuda()
-            && !layer.portable && !legacy_selected && !layer.dkr_typed_only
+            && !layer.portable
+            && !legacy_selected
+            && !layer.dkr_typed_only
         {
             crate::cutile::register_nvfp4_shape(layer.gemm_args(), layer.parts.dtype)?;
         }
@@ -1060,13 +1067,19 @@ impl QuantMethod for Nvfp4Layer {
             let input = x.contiguous()?.reshape((rows, k))?;
             let selected = if rows <= 8 {
                 gemv_dynamic::try_gemv(
-                    &input, &self.parts.weight, &self.parts.scales,
-                    &self.parts.global_scales, self.parts.bias.as_ref(),
+                    &input,
+                    &self.parts.weight,
+                    &self.parts.scales,
+                    &self.parts.global_scales,
+                    self.parts.bias.as_ref(),
                 )?
             } else {
                 gemv_dynamic::try_gemm(
-                    &input, &self.parts.weight, &self.parts.scales,
-                    &self.parts.global_scales, self.parts.bias.as_ref(),
+                    &input,
+                    &self.parts.weight,
+                    &self.parts.scales,
+                    &self.parts.global_scales,
+                    self.parts.bias.as_ref(),
                 )?
             };
             if let Some(output) = selected {
@@ -1473,8 +1486,11 @@ mod tests {
     #[ignore = "requires local NVFP4 checkpoint, physical GPU, and paired typed CUBIN"]
     fn dkr_nvfp4_checkpoint_layer_gpu() -> Result<()> {
         let _evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;
-        assert_ne!(std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(), Ok("1"),
-                   "S1 decode-only evidence requires GEMM disabled");
+        assert_ne!(
+            std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(),
+            Ok("1"),
+            "S1 decode-only evidence requires GEMM disabled"
+        );
         dkr_nvfp4_checkpoint_projection(false, false)
     }
 
@@ -1483,44 +1499,62 @@ mod tests {
     #[ignore = "requires physical GPU, real NVFP4 checkpoint, and new paired GEMM image"]
     fn dkr_nvfp4_checkpoint_gemm_gpu() -> Result<()> {
         let _evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;
-        assert_eq!(std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(), Ok("1"));
+        assert_eq!(
+            std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(),
+            Ok("1")
+        );
         dkr_nvfp4_checkpoint_projection(true, false)?;
         let device = Device::new_cuda(0)?;
         let (m, n, k) = (17usize, 19usize, 48usize);
         // All nibble codes (including negative values), different scales and
         // global multipliers; both M and N cross tile boundaries.
-        let weights = (0..n*k/2).map(|i| ((i*17+3)%256) as u8).collect::<Vec<_>>();
-        let scales = (0..n*k/16)
-            .map(|i| F8E4M3::from_f32([0.25, 0.5, 1.0, 2.0][i%4]))
+        let weights = (0..n * k / 2)
+            .map(|i| ((i * 17 + 3) % 256) as u8)
             .collect::<Vec<_>>();
-        let globals = (0..n).map(|i| (1+i%4) as f32/4.0).collect::<Vec<_>>();
-        let biases = (0..n).map(|i| (i as i32%7-3) as f32/8.0).collect::<Vec<_>>();
-        let values = (0..m*k).map(|i| (i as i32%13-6) as f32/16.0).collect::<Vec<_>>();
-        let source = Tensor::from_vec(values, (m,k), &Device::Cpu)?;
+        let scales = (0..n * k / 16)
+            .map(|i| F8E4M3::from_f32([0.25, 0.5, 1.0, 2.0][i % 4]))
+            .collect::<Vec<_>>();
+        let globals = (0..n).map(|i| (1 + i % 4) as f32 / 4.0).collect::<Vec<_>>();
+        let biases = (0..n)
+            .map(|i| (i as i32 % 7 - 3) as f32 / 8.0)
+            .collect::<Vec<_>>();
+        let values = (0..m * k)
+            .map(|i| (i as i32 % 13 - 6) as f32 / 16.0)
+            .collect::<Vec<_>>();
+        let source = Tensor::from_vec(values, (m, k), &Device::Cpu)?;
         for dtype in [DType::F16, DType::BF16] {
             for has_bias in [false, true] {
                 let layer = |dev: &Device, dt: DType| -> Result<Nvfp4Layer> {
                     Nvfp4Layer::from_parts(Nvfp4LayerParts {
-                        weight: Tensor::from_vec(weights.clone(), (n,k/2), dev)?,
-                        scales: Tensor::from_vec(scales.clone(), (n,k/16), dev)?,
+                        weight: Tensor::from_vec(weights.clone(), (n, k / 2), dev)?,
+                        scales: Tensor::from_vec(scales.clone(), (n, k / 16), dev)?,
                         global_scales: Tensor::from_vec(globals.clone(), n, dev)?,
                         input_scale: None,
                         activation: Nvfp4ActivationMode::None,
                         bias: if has_bias {
                             Some(Tensor::from_vec(biases.clone(), n, dev)?.to_dtype(dt)?)
-                        } else { None },
+                        } else {
+                            None
+                        },
                         dtype: dt,
                     })
                 };
-                let reference = layer(&Device::Cpu, DType::F32)?.forward_raw(&source)?
-                    .to_dtype(dtype)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let reference = layer(&Device::Cpu, DType::F32)?
+                    .forward_raw(&source)?
+                    .to_dtype(dtype)?
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 let gpu = layer(&device, dtype)?;
                 assert!(gpu.dkr_typed_only);
                 let output = gpu.forward_raw(&source.to_device(&device)?.to_dtype(dtype)?)?;
-                assert_eq!(output.dims(), [m,n]);
+                assert_eq!(output.dims(), [m, n]);
                 assert_eq!(output.dtype(), dtype);
-                let actual = output.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
-                for (&a,&b) in actual.iter().zip(&reference) {
+                let actual = output
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
+                for (&a, &b) in actual.iter().zip(&reference) {
                     assert!(a.is_finite() && b.is_finite() && (a-b).abs() <= 0.001*b.abs()+1e-5,
                             "NVFP4 GEMM synthetic mismatch {dtype:?} bias={has_bias} actual={a} reference={b}");
                 }
@@ -1535,8 +1569,14 @@ mod tests {
     #[ignore = "requires physical GPU, local NVFP4 checkpoint and both qualified CUBIN images"]
     fn dkr_nvfp4_checkpoint_combined_gpu() -> Result<()> {
         let _evidence = mistralrs_kernel_runtime::RuntimeEvidenceGuard;
-        assert_eq!(std::env::var("MISTRALRS_DKR_NVFP4_GEMV").as_deref(), Ok("1"));
-        assert_eq!(std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(), Ok("1"));
+        assert_eq!(
+            std::env::var("MISTRALRS_DKR_NVFP4_GEMV").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("MISTRALRS_DKR_NVFP4_GEMM").as_deref(),
+            Ok("1")
+        );
         dkr_nvfp4_checkpoint_projection(true, true)
     }
 
@@ -1552,13 +1592,12 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(snapshot.join("config.json"))
                 .map_err(candle_core::Error::wrap)?,
-        ).map_err(candle_core::Error::wrap)?;
-        let quant = crate::QuantizedConfig::from_modelopt_config(
-            &config["quantization_config"],
-        ).map_err(candle_core::Error::msg)?;
+        )
+        .map_err(candle_core::Error::wrap)?;
+        let quant = crate::QuantizedConfig::from_modelopt_config(&config["quantization_config"])
+            .map_err(candle_core::Error::msg)?;
         const PREFIX: &str = "layers.0.self_attn.k_proj";
-        let Some(crate::CheckpointLinearSpec::Nvfp4(spec)) =
-            quant.resolve_checkpoint(PREFIX)?
+        let Some(crate::CheckpointLinearSpec::Nvfp4(spec)) = quant.resolve_checkpoint(PREFIX)?
         else {
             candle_core::bail!("checkpoint projection is not NVFP4: {PREFIX}");
         };
@@ -1571,13 +1610,28 @@ mod tests {
         let shape = view.shape();
         assert_eq!(shape.len(), 2);
         let (n, k) = (shape[0], shape[1] * VALUES_PER_BYTE);
-        let sample_n = if combined { n } else { n.min(if gemm { 37 } else { 32 }) };
+        let sample_n = if combined {
+            n
+        } else {
+            n.min(if gemm { 37 } else { 32 })
+        };
         assert!(sample_n > 0 && k > 0);
-        let shard = if combined { Shard::default() } else { Shard::Offset { dim: 0, offset: 0, len: sample_n } };
+        let shard = if combined {
+            Shard::default()
+        } else {
+            Shard::Offset {
+                dim: 0,
+                offset: 0,
+                len: sample_n,
+            }
+        };
         let load = |dtype: DType, device: &Device| -> Result<Nvfp4Layer> {
             let vb = unsafe {
                 crate::ShardedSafeTensors::sharded(
-                    std::slice::from_ref(&path), dtype, device, None,
+                    std::slice::from_ref(&path),
+                    dtype,
+                    device,
+                    None,
                     Arc::new(|name: String| name.starts_with("layers.0.self_attn.k_proj.")),
                 )?
             };
@@ -1594,27 +1648,37 @@ mod tests {
             assert_eq!(layer.parts.weight.dims(), [sample_n, k / 2]);
             let cases: &[usize] = if combined {
                 &[17, 8, 9, 1, 17]
-            } else if gemm { &[9, 17, 33] } else { &[1, 3, 8] };
+            } else if gemm {
+                &[9, 17, 33]
+            } else {
+                &[1, 3, 8]
+            };
             let mut first_prefill: Option<Vec<f32>> = None;
             for (step, &rows) in cases.iter().enumerate() {
-                let values = (0..rows*k)
+                let values = (0..rows * k)
                     .map(|i| ((i.wrapping_mul(13) % 31) as i32 - 15) as f32 / 64.0)
                     .collect::<Vec<_>>();
                 let source = Tensor::from_vec(values, (1, rows, k), &Device::Cpu)?;
-                let expected = cpu.forward_raw(&source)?
-                    .to_dtype(dtype)?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let expected = cpu
+                    .forward_raw(&source)?
+                    .to_dtype(dtype)?
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 let x = source.to_device(&device)?.to_dtype(dtype)?;
                 let output = layer.forward_raw(&x)?;
                 assert_eq!(output.dims(), [1, rows, sample_n]);
                 assert_eq!(output.dtype(), dtype);
-                let actual = output.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
-                let (mut err2, mut ref2, mut max_err, mut max_ref) =
-                    (0f64, 0f64, 0f64, 0f64);
+                let actual = output
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
+                let (mut err2, mut ref2, mut max_err, mut max_ref) = (0f64, 0f64, 0f64, 0f64);
                 for (&a, &b) in actual.iter().zip(&expected) {
                     assert!(a.is_finite() && b.is_finite());
                     let d = (a as f64 - b as f64).abs();
-                    err2 += d*d;
-                    ref2 += (b as f64)*(b as f64);
+                    err2 += d * d;
+                    ref2 += (b as f64) * (b as f64);
                     max_err = max_err.max(d);
                     max_ref = max_ref.max((b as f64).abs());
                 }
@@ -1623,8 +1687,10 @@ mod tests {
                 let rel_l2 = (err2 / ref2).sqrt();
                 let tol = if dtype == DType::BF16 { 0.008 } else { 0.0015 };
                 eprintln!("DKR_R126_NVFP4_LAYER_NUMERIC dtype={dtype:?} rows={rows} relative_l2={rel_l2:.8} max_abs={max_err:.8} max_ref={max_ref:.8}");
-                assert!(rel_l2 <= tol && max_err <= 2.0 * tol * max_ref + 1e-5,
-                        "NVFP4 checkpoint parity failed: dtype={dtype:?}, rows={rows}");
+                assert!(
+                    rel_l2 <= tol && max_err <= 2.0 * tol * max_ref + 1e-5,
+                    "NVFP4 checkpoint parity failed: dtype={dtype:?}, rows={rows}"
+                );
                 if combined {
                     if let Some(prefill) = &first_prefill {
                         let mut cross_err2 = 0f64;
@@ -1632,14 +1698,16 @@ mod tests {
                         let mut cross_max = 0f64;
                         for (&a, &b) in actual.iter().zip(prefill) {
                             let d = (a as f64 - b as f64).abs();
-                            cross_err2 += d*d;
-                            cross_ref2 += (b as f64)*(b as f64);
+                            cross_err2 += d * d;
+                            cross_ref2 += (b as f64) * (b as f64);
                             cross_max = cross_max.max(d);
                         }
                         assert!(cross_ref2 > 0.0);
-                        let cross = (cross_err2/cross_ref2).sqrt();
-                        assert!(cross <= 2.0*tol && cross_max <= 4.0*tol*max_ref + 2e-5,
-                                "NVFP4 cross-route parity failed");
+                        let cross = (cross_err2 / cross_ref2).sqrt();
+                        assert!(
+                            cross <= 2.0 * tol && cross_max <= 4.0 * tol * max_ref + 2e-5,
+                            "NVFP4 cross-route parity failed"
+                        );
                         eprintln!("DKR_R126_NVFP4_CROSS dtype={dtype:?} step={step} rows={rows} relative_l2={cross:.8} max_abs={cross_max:.8}");
                     } else {
                         first_prefill = Some(actual);

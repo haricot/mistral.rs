@@ -2,7 +2,7 @@ use crate::cuda::kernel_runtime::{kernel_cache, LaunchPlanCache};
 use candle_core::{
     backend::BackendStorage,
     cuda::cudarc::driver::{DevicePtr, DevicePtrMut, PushKernelArg},
-    Device, DType, Result, Storage, Tensor,
+    DType, Device, Result, Storage, Tensor,
 };
 use mistralrs_kernel_runtime::universal::{Argument, ElementType, LaunchRequest};
 use mistralrs_kernel_runtime::universal_cuda::PrevalidatedLaunchPlan;
@@ -42,10 +42,15 @@ fn scalar(dtype: ElementType) -> Argument {
 
 fn prepare(key: ScanKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
     let (b, s, h, c, d) = (
-        key.batch as usize, key.seq_len as usize, key.heads as usize,
-        key.head_dim as usize, key.d_state as usize,
+        key.batch as usize,
+        key.seq_len as usize,
+        key.heads as usize,
+        key.head_dim as usize,
+        key.d_state as usize,
     );
-    let grid_x = key.heads.checked_mul(key.head_dim)
+    let grid_x = key
+        .heads
+        .checked_mul(key.head_dim)
         .ok_or_else(|| candle_core::Error::msg("SSM scan grid overflow"))?;
     let mut request = LaunchRequest {
         operation: format!("state_space.ssm_scan_f32.cf{}.v1", key.items),
@@ -106,8 +111,12 @@ pub(crate) fn selective_scan_cuda(
     let dt_bias = dt_bias.contiguous()?;
     let (batch, seq_len, heads, head_dim) = x.dims4()?;
     let (_, _, _, d_state) = b.dims4()?;
-    if batch == 0 || seq_len == 0 || heads == 0 || head_dim == 0
-        || d_state == 0 || d_state > MAX_D_STATE
+    if batch == 0
+        || seq_len == 0
+        || heads == 0
+        || head_dim == 0
+        || d_state == 0
+        || d_state > MAX_D_STATE
         || dt.dims() != [batch, seq_len, heads]
         || b.dims() != [batch, seq_len, heads, d_state]
         || c.dims() != b.dims()
@@ -137,10 +146,12 @@ pub(crate) fn selective_scan_cuda(
             };
             let values = storage.as_cuda_slice::<f32>()?;
             let (raw, guard) = values.device_ptr(&stream);
-            let offset = layout.start_offset()
+            let offset = layout
+                .start_offset()
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or_else(|| candle_core::Error::msg("SSM tensor pointer overflow"))?;
-            let address = raw.checked_add(offset as u64)
+            let address = raw
+                .checked_add(offset as u64)
                 .ok_or_else(|| candle_core::Error::msg("SSM tensor pointer overflow"))?;
             drop(guard);
             address
@@ -165,8 +176,12 @@ pub(crate) fn selective_scan_cuda(
     let d_state_u32 = u32::try_from(d_state).map_err(candle_core::Error::wrap)?;
     let items = ((d_state_u32 + WARP - 1) / WARP).next_power_of_two();
     let key = ScanKey {
-        batch: rows, seq_len: seq, heads: h, head_dim: c,
-        d_state: d_state_u32, items,
+        batch: rows,
+        seq_len: seq,
+        heads: h,
+        head_dim: c,
+        d_state: d_state_u32,
+        items,
     };
     let device = Device::Cuda(dev.clone());
     THREAD_LAUNCH_PLANS.with(|hot| {
@@ -183,10 +198,21 @@ pub(crate) fn selective_scan_cuda(
                     plan.with_prevalidated_launch(|function, config| {
                         let mut builder = stream.launch_builder(function);
                         builder
-                            .arg(&x_ptr).arg(&dt_ptr).arg(&a_ptr).arg(&b_ptr).arg(&c_ptr)
-                            .arg(&d_ptr).arg(&dt_bias_ptr).arg(&state_ptr).arg(&output_ptr)
-                            .arg(&n_heads).arg(&head_dim).arg(&d_state).arg(&seq_len)
-                            .arg(&dt_min).arg(&dt_max);
+                            .arg(&x_ptr)
+                            .arg(&dt_ptr)
+                            .arg(&a_ptr)
+                            .arg(&b_ptr)
+                            .arg(&c_ptr)
+                            .arg(&d_ptr)
+                            .arg(&dt_bias_ptr)
+                            .arg(&state_ptr)
+                            .arg(&output_ptr)
+                            .arg(&n_heads)
+                            .arg(&head_dim)
+                            .arg(&d_state)
+                            .arg(&seq_len)
+                            .arg(&dt_min)
+                            .arg(&dt_max);
                         builder.launch(config)?;
                         Ok(())
                     })
@@ -197,7 +223,10 @@ pub(crate) fn selective_scan_cuda(
     })?;
     drop(output_guard);
     Ok(Tensor::from((
-        Storage::Cuda(candle_core::CudaStorage::wrap_cuda_slice(output, dev.clone())),
+        Storage::Cuda(candle_core::CudaStorage::wrap_cuda_slice(
+            output,
+            dev.clone(),
+        )),
         (batch, seq_len, heads, head_dim),
     )))
 }
@@ -220,15 +249,18 @@ mod tests {
             let d = Tensor::zeros(1, DType::F32, &device)?;
             let bias = Tensor::zeros(1, DType::F32, &device)?;
             let mut state = Tensor::zeros((1, 1, 1, d_state), DType::F32, &device)?;
-            let output = selective_scan_cuda(
-                &x, &dt, &a, &b, &c, &d, &bias, &mut state, 0.0, 10.0,
-            )?;
+            let output =
+                selective_scan_cuda(&x, &dt, &a, &b, &c, &d, &bias, &mut state, 0.0, 10.0)?;
             let values = output.flatten_all()?.to_vec1::<f32>()?;
             let step = std::f32::consts::LN_2;
-            for (got, want) in values.iter().zip([
-                d_state as f32 * step, d_state as f32 * 1.5 * step,
-            ]) {
-                assert!((*got - want).abs() < 1e-2, "state={d_state}, {got} != {want}");
+            for (got, want) in values
+                .iter()
+                .zip([d_state as f32 * step, d_state as f32 * 1.5 * step])
+            {
+                assert!(
+                    (*got - want).abs() < 1e-2,
+                    "state={d_state}, {got} != {want}"
+                );
             }
         }
         Ok(())

@@ -1,10 +1,7 @@
-use candle_core::{DType, Result};
 #[cfg(test)]
 use candle_core::Device;
-use mistralrs_kernel_runtime::{
-    universal::{Argument, ElementType},
-    universal_cuda::KernelExecutionCache,
-};
+use candle_core::Result;
+use mistralrs_kernel_runtime::universal_cuda::KernelExecutionCache;
 use std::sync::OnceLock;
 
 const PACKAGE_ROOT_ENV: &str = "DKR_KERNEL_PACKAGES";
@@ -25,7 +22,17 @@ pub(crate) fn catalog() -> Result<&'static KernelExecutionCache> {
         .map_err(|error| candle_core::Error::Msg(error.clone()))
 }
 
-pub(crate) fn dtype(dtype: DType) -> Result<ElementType> {
+#[cfg(any(
+    feature = "dkr-reduce-norm",
+    feature = "dkr-gemv",
+    feature = "dkr-gemm"
+))]
+pub(crate) fn dtype(
+    dtype: candle_core::DType,
+) -> Result<mistralrs_kernel_runtime::universal::ElementType> {
+    use candle_core::DType;
+    use mistralrs_kernel_runtime::universal::ElementType;
+
     match dtype {
         DType::F16 => Ok(ElementType::F16),
         DType::BF16 => Ok(ElementType::Bf16),
@@ -34,8 +41,17 @@ pub(crate) fn dtype(dtype: DType) -> Result<ElementType> {
     }
 }
 
-pub(crate) fn tensor(dtype: ElementType, shape: Vec<usize>) -> Argument {
-    Argument::Tensor {
+#[cfg(any(
+    feature = "dkr-reduce-norm",
+    feature = "dkr-gemv",
+    feature = "dkr-gemm",
+    feature = "dkr-fp8-cast"
+))]
+pub(crate) fn tensor(
+    dtype: mistralrs_kernel_runtime::universal::ElementType,
+    shape: Vec<usize>,
+) -> mistralrs_kernel_runtime::universal::Argument {
+    mistralrs_kernel_runtime::universal::Argument::Tensor {
         dtype,
         shape,
         contiguous: true,
@@ -43,7 +59,6 @@ pub(crate) fn tensor(dtype: ElementType, shape: Vec<usize>) -> Argument {
         representation: None,
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -29,10 +29,8 @@ static CATALOG: OnceLock<std::result::Result<KernelExecutionCache, String>> = On
 static ENABLED: OnceLock<bool> = OnceLock::new();
 
 fn enabled() -> bool {
-    *ENABLED.get_or_init(|| {
-        std::env::var("MISTRALRS_DKR_PAGED_V2")
-            .map_or(true, |value| value != "0")
-    })
+    *ENABLED
+        .get_or_init(|| std::env::var("MISTRALRS_DKR_PAGED_V2").map_or(true, |value| value != "0"))
 }
 
 fn catalog() -> Result<&'static KernelExecutionCache> {
@@ -41,8 +39,7 @@ fn catalog() -> Result<&'static KernelExecutionCache> {
             KernelExecutionCache::package_root()
                 .ok_or_else(|| format!("{ENV} not set for external paged-v2"))
                 .and_then(|path| {
-                    KernelExecutionCache::discover(&path)
-                        .map_err(|error| error.to_string())
+                    KernelExecutionCache::discover(&path).map_err(|error| error.to_string())
                 })
         })
         .as_ref()
@@ -96,11 +93,7 @@ fn tensor(dtype: ElementType, shape: Vec<usize>, repr: Option<&str>) -> Argument
     }
 }
 
-fn prepare(
-    key: Key,
-    stage: Stage,
-    device: &Device,
-) -> Result<PrevalidatedLaunchPlan> {
+fn prepare(key: Key, stage: Stage, device: &Device) -> Result<PrevalidatedLaunchPlan> {
     let dt = match key.dtype {
         DType::F16 => ElementType::F16,
         DType::BF16 => ElementType::Bf16,
@@ -114,24 +107,43 @@ fn prepare(
             let cache_dt = if key.scaled { ElementType::Fp8E4m3 } else { dt };
             let mut args = vec![
                 tensor(dt, vec![key.seqs, key.heads, key.head_size], None),
-                tensor(cache_dt, vec![
-                    key.blocks, key.kv_heads, key.head_size / key.x,
-                    key.block_size, key.x,
-                ], Some("vllm_k_blocked_x.v1")),
-                tensor(cache_dt, vec![
-                    key.blocks, key.kv_heads, key.head_size, key.block_size,
-                ], Some("vllm_v_token_strided.v1")),
+                tensor(
+                    cache_dt,
+                    vec![
+                        key.blocks,
+                        key.kv_heads,
+                        key.head_size / key.x,
+                        key.block_size,
+                        key.x,
+                    ],
+                    Some("vllm_k_blocked_x.v1"),
+                ),
+                tensor(
+                    cache_dt,
+                    vec![key.blocks, key.kv_heads, key.head_size, key.block_size],
+                    Some("vllm_v_token_strided.v1"),
+                ),
                 tensor(ElementType::U32, vec![key.seqs, key.table_stride], None),
                 tensor(ElementType::U32, vec![key.seqs], None),
             ];
             if key.scaled {
-                args.extend([tensor(ElementType::F32, vec![1], None), tensor(ElementType::F32, vec![1], None)]);
+                args.extend([
+                    tensor(ElementType::F32, vec![1], None),
+                    tensor(ElementType::F32, vec![1], None),
+                ]);
             }
-            args.extend([tensor(ElementType::F32, partial_shape, None), tensor(ElementType::F32, lse_shape, None)]);
+            args.extend([
+                tensor(ElementType::F32, partial_shape, None),
+                tensor(ElementType::F32, lse_shape, None),
+            ]);
             args.extend(
-                (0..if key.scaled { 9 } else { 8 }).map(|_| Argument::Scalar { dtype: ElementType::U32 }),
+                (0..if key.scaled { 9 } else { 8 }).map(|_| Argument::Scalar {
+                    dtype: ElementType::U32,
+                }),
             );
-            args.push(Argument::Scalar { dtype: ElementType::F32 });
+            args.push(Argument::Scalar {
+                dtype: ElementType::F32,
+            });
             (
                 args,
                 [
@@ -147,9 +159,9 @@ fn prepare(
                 tensor(ElementType::F32, lse_shape, None),
                 tensor(dt, vec![key.seqs, key.heads, key.head_size], None),
             ];
-            args.extend(
-                (0..4).map(|_| Argument::Scalar { dtype: ElementType::U32 }),
-            );
+            args.extend((0..4).map(|_| Argument::Scalar {
+                dtype: ElementType::U32,
+            }));
             (
                 args,
                 [
@@ -163,7 +175,9 @@ fn prepare(
     let mut request = LaunchRequest {
         operation: if key.scaled && stage == Stage::Partition {
             "attention.paged.fp8_v2.partition.p256.v1".to_owned()
-        } else { format!("attention.paged.v2.{}.p256.v1", stage.name()) },
+        } else {
+            format!("attention.paged.v2.{}.p256.v1", stage.name())
+        },
         cc: 0,
         args,
         grid,
@@ -172,9 +186,7 @@ fn prepare(
     let prepared = catalog()?
         .prepare_for_device(&mut request, device)
         .map_err(|error| candle_core::Error::msg(error.to_string()))?;
-    if prepared.manifest.block != [BLOCK, 1, 1] ||
-        prepared.manifest.shared_mem_bytes != 0
-    {
+    if prepared.manifest.block != [BLOCK, 1, 1] || prepared.manifest.shared_mem_bytes != 0 {
         candle_core::bail!("DKR paged-v2: unexpected block/shared-memory geometry");
     }
     prepared
@@ -183,19 +195,26 @@ fn prepare(
 }
 
 fn workspace_layout(key: Key) -> Result<(usize, usize)> {
-    let count = key.seqs.checked_mul(key.heads)
+    let count = key
+        .seqs
+        .checked_mul(key.heads)
         .and_then(|count| count.checked_mul(key.parts))
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 partition count overflow"))?;
-    let partial_elems = count.checked_mul(key.head_size)
+    let partial_elems = count
+        .checked_mul(key.head_size)
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 partial count overflow"))?;
-    let partial_bytes = partial_elems.checked_mul(std::mem::size_of::<f32>())
+    let partial_bytes = partial_elems
+        .checked_mul(std::mem::size_of::<f32>())
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 partial allocation overflow"))?;
-    let lse_offset = partial_bytes.checked_add(15)
+    let lse_offset = partial_bytes
+        .checked_add(15)
         .map(|value| value & !15)
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 offset overflow"))?;
-    let lse_bytes = count.checked_mul(std::mem::size_of::<f32>())
+    let lse_bytes = count
+        .checked_mul(std::mem::size_of::<f32>())
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 lse allocation overflow"))?;
-    let total_bytes = lse_offset.checked_add(lse_bytes)
+    let total_bytes = lse_offset
+        .checked_add(lse_bytes)
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 workspace overflow"))?;
     Ok((lse_offset, total_bytes))
 }
@@ -223,17 +242,23 @@ pub(super) fn try_decode(
     if complex_options
         || softcapping != 1.0
         || !softmax_scale.is_finite()
-        || max_context_len <= PARTITION || max_context_len > MAX_CONTEXT
+        || max_context_len <= PARTITION
+        || max_context_len > MAX_CONTEXT
         || !matches!(dtype, DType::F16 | DType::BF16 | DType::F32)
-        || key_cache.dtype() != cache_dtype || value_cache.dtype() != cache_dtype
+        || key_cache.dtype() != cache_dtype
+        || value_cache.dtype() != cache_dtype
         || block_table.dtype() != DType::U32
         || context_lens.dtype() != DType::U32
         || !q_layout.is_contiguous()
-        || !key_cache.is_contiguous() || !value_cache.is_contiguous()
-        || !block_table.is_contiguous() || !context_lens.is_contiguous()
+        || !key_cache.is_contiguous()
+        || !value_cache.is_contiguous()
+        || !block_table.is_contiguous()
+        || !context_lens.is_contiguous()
         || q_layout.shape().rank() != 3
-        || key_cache.rank() != 5 || value_cache.rank() != 4
-        || block_table.rank() != 2 || context_lens.rank() != 1
+        || key_cache.rank() != 5
+        || value_cache.rank() != 4
+        || block_table.rank() != 2
+        || context_lens.rank() != 1
     {
         return Ok(None);
     }
@@ -242,40 +267,74 @@ pub(super) fn try_decode(
     let (vblocks, vheads, vhead_size, vblock_size) = value_cache.dims4()?;
     let (table_seqs, table_stride) = block_table.dims2()?;
     let parts = max_context_len.div_ceil(PARTITION);
-    if seqs == 0 || seqs > 65_535
-        || heads == 0 || kv_heads == 0 || blocks == 0
-        || block_size == 0 || x == 0 || table_stride == 0
+    if seqs == 0
+        || seqs > 65_535
+        || heads == 0
+        || kv_heads == 0
+        || blocks == 0
+        || block_size == 0
+        || x == 0
+        || table_stride == 0
         || heads % kv_heads != 0
         || head_width.checked_mul(x) != Some(head_size)
-        || blocks != vblocks || kv_heads != vheads
-        || head_size != vhead_size || block_size != vblock_size
-        || table_seqs != seqs || context_lens.dims() != [seqs]
+        || blocks != vblocks
+        || kv_heads != vheads
+        || head_size != vhead_size
+        || block_size != vblock_size
+        || table_seqs != seqs
+        || context_lens.dims() != [seqs]
         || max_context_len > table_stride.saturating_mul(block_size)
         || !matches!(head_size, 64 | 80 | 96 | 112 | 128 | 192 | 256 | 512)
-        || [blocks, heads, kv_heads, head_size, block_size, x, table_stride, parts]
-            .iter().any(|&v| v > u32::MAX as usize)
+        || [
+            blocks,
+            heads,
+            kv_heads,
+            head_size,
+            block_size,
+            x,
+            table_stride,
+            parts,
+        ]
+        .iter()
+        .any(|&v| v > u32::MAX as usize)
     {
         return Ok(None);
     }
     let cuda = q.device();
     let device = Device::Cuda(cuda.clone());
     if ![key_cache, value_cache, block_table, context_lens]
-        .iter().all(|tensor| device.same_device(tensor.device()))
+        .iter()
+        .all(|tensor| device.same_device(tensor.device()))
     {
         return Ok(None);
     }
     if let Some((k, v)) = scales {
-        if ![k,v].iter().all(|t| t.dtype() == DType::F32 && t.elem_count() == 1 && t.is_contiguous() && device.same_device(t.device())) {
+        if ![k, v].iter().all(|t| {
+            t.dtype() == DType::F32
+                && t.elem_count() == 1
+                && t.is_contiguous()
+                && device.same_device(t.device())
+        }) {
             return Ok(None);
         }
     }
-    let output_elements = seqs.checked_mul(heads)
+    let output_elements = seqs
+        .checked_mul(heads)
         .and_then(|v| v.checked_mul(head_size))
         .ok_or_else(|| candle_core::Error::msg("DKR paged-v2 output overflow"))?;
     let key = Key {
-        scaled, dtype, seqs, heads, kv_heads, head_size,
-        blocks, block_size, x, table_stride,
-        max_context: max_context_len, parts,
+        scaled,
+        dtype,
+        seqs,
+        heads,
+        kv_heads,
+        head_size,
+        blocks,
+        block_size,
+        x,
+        table_stride,
+        max_context: max_context_len,
+        parts,
         scale_bits: softmax_scale.to_bits(),
     };
     let (lse_offset, workspace_bytes) = workspace_layout(key)?;
@@ -283,20 +342,23 @@ pub(super) fn try_decode(
     let (vs, vl) = value_cache.storage_and_layout();
     let (ts, tl) = block_table.storage_and_layout();
     let (ls, ll) = context_lens.storage_and_layout();
-    let (Storage::Cuda(ks), Storage::Cuda(vs),
-        Storage::Cuda(ts), Storage::Cuda(ls)) =
+    let (Storage::Cuda(ks), Storage::Cuda(vs), Storage::Cuda(ts), Storage::Cuda(ls)) =
         (&*ks, &*vs, &*ts, &*ls)
     else {
         candle_core::bail!("DKR paged-v2 requires CUDA page and metadata tensors");
     };
     let stream = cuda.cuda_stream();
-    let scale_storage = scales.map(|(k,v)| (k.storage_and_layout(), v.storage_and_layout()));
-    let scale_ptrs = if let Some(((ks,kl),(vs,vl))) = &scale_storage {
-        let (Storage::Cuda(ks), Storage::Cuda(vs)) = (&**ks,&**vs) else { candle_core::bail!("FP8 V2 scales require CUDA storage"); };
-        let (kp,kg) = slice_ptr_on_stream(ks.as_cuda_slice::<f32>()?, kl.start_offset(), &stream);
-        let (vp,vg) = slice_ptr_on_stream(vs.as_cuda_slice::<f32>()?, vl.start_offset(), &stream);
-        Some((kp,vp,kg,vg))
-    } else { None };
+    let scale_storage = scales.map(|(k, v)| (k.storage_and_layout(), v.storage_and_layout()));
+    let scale_ptrs = if let Some(((ks, kl), (vs, vl))) = &scale_storage {
+        let (Storage::Cuda(ks), Storage::Cuda(vs)) = (&**ks, &**vs) else {
+            candle_core::bail!("FP8 V2 scales require CUDA storage");
+        };
+        let (kp, kg) = slice_ptr_on_stream(ks.as_cuda_slice::<f32>()?, kl.start_offset(), &stream);
+        let (vp, vg) = slice_ptr_on_stream(vs.as_cuda_slice::<f32>()?, vl.start_offset(), &stream);
+        Some((kp, vp, kg, vg))
+    } else {
+        None
+    };
     // Shared with the historical v2 backend. Its guard serializes host
     // dispatches on a device while both kernels enqueue; capacity grows
     // geometrically, and old buffers survive for graph capture.
@@ -320,62 +382,76 @@ pub(super) fn try_decode(
 
     macro_rules! launch_stages {
         ($ty:ty, $cache_ty:ty) => {{
-            let (qp, _qg) = slice_ptr_on_stream(
-                q.as_cuda_slice::<$ty>()?, q_layout.start_offset(), &stream,
-            );
-            let (kp, _kg) = slice_ptr_on_stream(
-                ks.as_cuda_slice::<$cache_ty>()?, kl.start_offset(), &stream,
-            );
-            let (vp, _vg) = slice_ptr_on_stream(
-                vs.as_cuda_slice::<$cache_ty>()?, vl.start_offset(), &stream,
-            );
-            let (tp, _tg) = slice_ptr_on_stream(
-                ts.as_cuda_slice::<u32>()?, tl.start_offset(), &stream,
-            );
-            let (lp, _lg) = slice_ptr_on_stream(
-                ls.as_cuda_slice::<u32>()?, ll.start_offset(), &stream,
-            );
+            let (qp, _qg) =
+                slice_ptr_on_stream(q.as_cuda_slice::<$ty>()?, q_layout.start_offset(), &stream);
+            let (kp, _kg) =
+                slice_ptr_on_stream(ks.as_cuda_slice::<$cache_ty>()?, kl.start_offset(), &stream);
+            let (vp, _vg) =
+                slice_ptr_on_stream(vs.as_cuda_slice::<$cache_ty>()?, vl.start_offset(), &stream);
+            let (tp, _tg) =
+                slice_ptr_on_stream(ts.as_cuda_slice::<u32>()?, tl.start_offset(), &stream);
+            let (lp, _lg) =
+                slice_ptr_on_stream(ls.as_cuda_slice::<u32>()?, ll.start_offset(), &stream);
             let mut result = unsafe { cuda.alloc::<$ty>(output_elements)? };
             {
                 let (op, _og) = result.device_ptr_mut(&stream);
                 PLANS.with(|plans| {
                     let mut plans = plans.borrow_mut();
                     plans.with_plan(
-                        (key, Stage::Partition), &device,
+                        (key, Stage::Partition),
+                        &device,
                         || prepare(key, Stage::Partition, &device),
                         |plan| {
                             unsafe {
                                 plan.with_prevalidated_launch(|function, config| {
                                     let mut launch = stream.launch_builder(function);
-                                    launch.arg(&qp).arg(&kp).arg(&vp)
-                                        .arg(&tp).arg(&lp);
-                                    if let Some((kp,vp,_,_)) = &scale_ptrs { launch.arg(kp).arg(vp); }
-                                    launch.arg(&partial_ptr).arg(&lse_ptr)
-                                        .arg(&num_seqs).arg(&num_heads).arg(&num_kv_heads)
-                                        .arg(&head_size_u32).arg(&block_size_u32).arg(&x_u32)
-                                        .arg(&table_stride_u32).arg(&max_context_u32);
-                                    if scaled { launch.arg(&num_blocks); }
+                                    launch.arg(&qp).arg(&kp).arg(&vp).arg(&tp).arg(&lp);
+                                    if let Some((kp, vp, _, _)) = &scale_ptrs {
+                                        launch.arg(kp).arg(vp);
+                                    }
+                                    launch
+                                        .arg(&partial_ptr)
+                                        .arg(&lse_ptr)
+                                        .arg(&num_seqs)
+                                        .arg(&num_heads)
+                                        .arg(&num_kv_heads)
+                                        .arg(&head_size_u32)
+                                        .arg(&block_size_u32)
+                                        .arg(&x_u32)
+                                        .arg(&table_stride_u32)
+                                        .arg(&max_context_u32);
+                                    if scaled {
+                                        launch.arg(&num_blocks);
+                                    }
                                     launch.arg(&softmax_scale);
                                     launch.launch(config)?;
                                     Ok(())
                                 })
-                            }.map_err(|error| candle_core::Error::msg(error.to_string()))
+                            }
+                            .map_err(|error| candle_core::Error::msg(error.to_string()))
                         },
                     )?;
                     plans.with_plan(
-                        (key, Stage::Merge), &device,
+                        (key, Stage::Merge),
+                        &device,
                         || prepare(key, Stage::Merge, &device),
                         |plan| {
                             unsafe {
                                 plan.with_prevalidated_launch(|function, config| {
                                     let mut launch = stream.launch_builder(function);
-                                    launch.arg(&partial_ptr).arg(&lse_ptr).arg(&op)
-                                        .arg(&num_seqs).arg(&num_heads).arg(&head_size_u32)
+                                    launch
+                                        .arg(&partial_ptr)
+                                        .arg(&lse_ptr)
+                                        .arg(&op)
+                                        .arg(&num_seqs)
+                                        .arg(&num_heads)
+                                        .arg(&head_size_u32)
                                         .arg(&parts_u32);
                                     launch.launch(config)?;
                                     Ok(())
                                 })
-                            }.map_err(|error| candle_core::Error::msg(error.to_string()))
+                            }
+                            .map_err(|error| candle_core::Error::msg(error.to_string()))
                         },
                     )
                 })?;
@@ -409,16 +485,21 @@ mod tests {
     }
 
     fn reference(context: usize, query_sign: f32) -> f32 {
-        if context == 0 { return 0.0; }
-        let logits: Vec<f32> = (0..context)
-            .map(|i| query_sign * token_key(i))
-            .collect();
+        if context == 0 {
+            return 0.0;
+        }
+        let logits: Vec<f32> = (0..context).map(|i| query_sign * token_key(i)).collect();
         let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let (weighted, normalizer) = logits.iter().enumerate()
-            .fold((0.0f64, 0.0f64), |(weighted, normalizer), (i, &logit)| {
+        let (weighted, normalizer) = logits.iter().enumerate().fold(
+            (0.0f64, 0.0f64),
+            |(weighted, normalizer), (i, &logit)| {
                 let weight = (logit - max_logit).exp() as f64;
-                (weighted + weight * token_value(i) as f64, normalizer + weight)
-            });
+                (
+                    weighted + weight * token_value(i) as f64,
+                    normalizer + weight,
+                )
+            },
+        );
         (weighted / normalizer) as f32
     }
 
@@ -457,20 +538,32 @@ mod tests {
             let q = Tensor::from_vec(queries, (SEQS, HEADS, HD), &cuda)?.to_dtype(dtype)?;
             let kc = Tensor::from_vec(keys, (BLOCKS, 1, HD / x, BLOCK_SIZE, x), &cuda)?
                 .to_dtype(dtype)?;
-            let vc = Tensor::from_vec(values, (BLOCKS, 1, HD, BLOCK_SIZE), &cuda)?
-                .to_dtype(dtype)?;
+            let vc =
+                Tensor::from_vec(values, (BLOCKS, 1, HD, BLOCK_SIZE), &cuda)?.to_dtype(dtype)?;
             let table = Tensor::from_vec(
                 (0..SEQS * TABLE).map(|idx| idx as u32).collect(),
-                (SEQS, TABLE), &cuda,
+                (SEQS, TABLE),
+                &cuda,
             )?;
-            let lens = Tensor::from_vec(
-                contexts.map(|n| n as u32).to_vec(), SEQS, &cuda,
-            )?;
+            let lens = Tensor::from_vec(contexts.map(|n| n as u32).to_vec(), SEQS, &cuda)?;
             let output = super::super::paged_attention::paged_attention(
-                &q, None, None, &kc, &vc, &table, &lens,
-                None, TABLE * BLOCK_SIZE, 1.0, 1.0, None,
+                &q,
+                None,
+                None,
+                &kc,
+                &vc,
+                &table,
+                &lens,
+                None,
+                TABLE * BLOCK_SIZE,
+                1.0,
+                1.0,
+                None,
             )?;
-            let actual = output.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            let actual = output
+                .to_dtype(DType::F32)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
             for seq in 0..SEQS {
                 for head in 0..HEADS {
                     let expected = reference(contexts[seq], if head == 0 { 1.0 } else { -1.0 });
@@ -487,13 +580,26 @@ mod tests {
             }
             let cached = PLANS.with(|cache| cache.borrow().len());
             let again = super::super::paged_attention::paged_attention(
-                &q, None, None, &kc, &vc, &table, &lens,
-                None, TABLE * BLOCK_SIZE, 1.0, 1.0, None,
+                &q,
+                None,
+                None,
+                &kc,
+                &vc,
+                &table,
+                &lens,
+                None,
+                TABLE * BLOCK_SIZE,
+                1.0,
+                1.0,
+                None,
             )?;
             assert_eq!(cached, PLANS.with(|cache| cache.borrow().len()));
             assert_eq!(
                 actual,
-                again.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?
+                again
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?
             );
         }
         Ok(())
@@ -508,63 +614,94 @@ mod tests {
         let max_context = 4097usize;
         let stride = max_context.div_ceil(page);
         let blocks = seqs * stride;
-        let table_values: Vec<u32> = (0..blocks).map(|i| (blocks-1-i) as u32).collect();
-        let mut keys = vec![0f32; blocks*hd*page];
+        let table_values: Vec<u32> = (0..blocks).map(|i| (blocks - 1 - i) as u32).collect();
+        let mut keys = vec![0f32; blocks * hd * page];
         let mut values = keys.clone();
         for seq in 0..seqs {
-            for t in 0..stride*page {
-                let p = table_values[seq*stride+t/page] as usize;
-                let slot = t%page;
-                keys[p*hd*page+slot*x] = token_key(t);
+            for t in 0..stride * page {
+                let p = table_values[seq * stride + t / page] as usize;
+                let slot = t % page;
+                keys[p * hd * page + slot * x] = token_key(t);
                 for d in 0..hd {
-                    values[p*hd*page+d*page+slot] = token_value(t+d+seq);
+                    values[p * hd * page + d * page + slot] = token_value(t + d + seq);
                 }
             }
         }
-        let kc = Tensor::from_vec(keys, (blocks,1,hd/x,page,x), &dev)?.to_dtype(DType::F8E4M3)?;
-        let vc = Tensor::from_vec(values, (blocks,1,hd,page), &dev)?.to_dtype(DType::F8E4M3)?;
+        let kc =
+            Tensor::from_vec(keys, (blocks, 1, hd / x, page, x), &dev)?.to_dtype(DType::F8E4M3)?;
+        let vc = Tensor::from_vec(values, (blocks, 1, hd, page), &dev)?.to_dtype(DType::F8E4M3)?;
         let ks = Tensor::from_vec(vec![0.5f32], 1, &dev)?;
         let vs = Tensor::from_vec(vec![2f32], 1, &dev)?;
-        let table = Tensor::from_vec(table_values, (seqs,stride), &dev)?;
-        for dtype in [DType::F16,DType::BF16,DType::F32] {
-            let mut q = vec![0f32;seqs*heads*hd];
-            for row in 0..seqs*heads { q[row*hd] = if row%2==0 {2.0} else {-2.0}; }
-            let q = Tensor::from_vec(q,(seqs,heads,hd),&dev)?.to_dtype(dtype)?;
-            for max in [256usize,257,513,4097] {
-                let contexts = [max, max/2, 0];
-                let lens = Tensor::from_vec(contexts.map(|v| v as u32).to_vec(),seqs,&dev)?;
-                let run = || super::super::paged_attention::paged_attention(
-                    &q,Some(&ks),Some(&vs),&kc,&vc,&table,&lens,None,max,1.0,1.0,None);
+        let table = Tensor::from_vec(table_values, (seqs, stride), &dev)?;
+        for dtype in [DType::F16, DType::BF16, DType::F32] {
+            let mut q = vec![0f32; seqs * heads * hd];
+            for row in 0..seqs * heads {
+                q[row * hd] = if row % 2 == 0 { 2.0 } else { -2.0 };
+            }
+            let q = Tensor::from_vec(q, (seqs, heads, hd), &dev)?.to_dtype(dtype)?;
+            for max in [256usize, 257, 513, 4097] {
+                let contexts = [max, max / 2, 0];
+                let lens = Tensor::from_vec(contexts.map(|v| v as u32).to_vec(), seqs, &dev)?;
+                let run = || {
+                    super::super::paged_attention::paged_attention(
+                        &q,
+                        Some(&ks),
+                        Some(&vs),
+                        &kc,
+                        &vc,
+                        &table,
+                        &lens,
+                        None,
+                        max,
+                        1.0,
+                        1.0,
+                        None,
+                    )
+                };
                 let output = run()?;
-                let actual = output.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let actual = output
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
                 let mut max_err = 0f32;
                 for seq in 0..seqs {
                     for h in 0..heads {
-                        let sign = if h==0 {1.0} else {-1.0};
+                        let sign = if h == 0 { 1.0 } else { -1.0 };
                         for d in 0..hd {
-                            let (mut sum, mut norm) = (0f64,0f64);
+                            let (mut sum, mut norm) = (0f64, 0f64);
                             for t in 0..contexts[seq] {
-                                let w = (sign*token_key(t) as f64).exp();
-                                sum += w*token_value(t+d+seq) as f64*2.0;
+                                let w = (sign * token_key(t) as f64).exp();
+                                sum += w * token_value(t + d + seq) as f64 * 2.0;
                                 norm += w;
                             }
-                            let expected = if norm > 0.0 {(sum/norm) as f32} else {0.0};
-                            let got = actual[(seq*heads+h)*hd+d];
+                            let expected = if norm > 0.0 { (sum / norm) as f32 } else { 0.0 };
+                            let got = actual[(seq * heads + h) * hd + d];
                             assert!(got.is_finite());
-                            max_err = max_err.max((got-expected).abs());
+                            max_err = max_err.max((got - expected).abs());
                         }
                     }
                 }
-                let tol = match dtype { DType::F32 => 2e-5, DType::F16 => 0.001, _ => 0.004 };
-                assert!(max_err <= tol, "FP8 V2 {dtype:?} context={max} err={max_err}");
+                let tol = match dtype {
+                    DType::F32 => 2e-5,
+                    DType::F16 => 0.001,
+                    _ => 0.004,
+                };
+                assert!(
+                    max_err <= tol,
+                    "FP8 V2 {dtype:?} context={max} err={max_err}"
+                );
                 let cached = PLANS.with(|c| c.borrow().len());
-                let again = run()?.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
-                assert_eq!(actual,again);
+                let again = run()?
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?;
+                assert_eq!(actual, again);
                 assert_eq!(cached, PLANS.with(|c| c.borrow().len()));
-                eprintln!("DKR_R126_PAGED_FP8_V2=PASS dtype={dtype:?} context={max} max_abs={max_err:.8}");
+                eprintln!(
+                    "DKR_R126_PAGED_FP8_V2=PASS dtype={dtype:?} context={max} max_abs={max_err:.8}"
+                );
             }
         }
         Ok(())
     }
-
 }

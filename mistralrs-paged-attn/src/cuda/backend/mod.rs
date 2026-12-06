@@ -11,11 +11,14 @@ use catalog_only_unsupported as flashinfer;
 use catalog_only_unsupported as mla;
 #[cfg(any(not(feature = "dkr-paged-catalog-only"), feature = "dkr-mla-cache-io"))]
 mod context_attention_mla;
+mod fa3;
+#[cfg(all(
+    not(feature = "dkr-paged-catalog-only"),
+    not(feature = "dkr-prefill-sinks")
+))]
+mod flash_attn_sinks;
 #[cfg(feature = "dkr-mla-cache-io")]
 mod mla_cache_io_dynamic;
-mod fa3;
-#[cfg(all(not(feature = "dkr-paged-catalog-only"), not(feature = "dkr-prefill-sinks")))]
-mod flash_attn_sinks;
 #[cfg(feature = "dkr-prefill-sinks")]
 mod prefill_sinks_dynamic;
 #[cfg(feature = "dkr-prefill-sinks")]
@@ -24,34 +27,42 @@ use prefill_sinks_dynamic as flash_attn_sinks;
 mod flashinfer;
 mod gather_kv;
 #[cfg(feature = "dkr-kv-fp8-io")]
+mod kv_fp8_gather_dynamic;
+#[cfg(feature = "dkr-kv-fp8-io")]
 mod kv_fp8_write_dynamic;
 #[cfg(feature = "dkr-kv-fp8-io")]
 mod kv_strided_store_dynamic;
 #[cfg(feature = "dkr-kv-fp8-io")]
-mod kv_fp8_gather_dynamic;
-#[cfg(feature = "dkr-kv-fp8-io")]
-fn kv_fp8_scales_valid(k: &candle_core::Tensor, v: &candle_core::Tensor, device: &candle_core::Device) -> bool {
-    [k, v].iter().all(|t| t.dtype() == candle_core::DType::F32 && t.elem_count() == 1
-        && t.is_contiguous() && device.same_device(t.device()))
+fn kv_fp8_scales_valid(
+    k: &candle_core::Tensor,
+    v: &candle_core::Tensor,
+    device: &candle_core::Device,
+) -> bool {
+    [k, v].iter().all(|t| {
+        t.dtype() == candle_core::DType::F32
+            && t.elem_count() == 1
+            && t.is_contiguous()
+            && device.same_device(t.device())
+    })
 }
 
-#[cfg(feature = "dkr-kv-gather")]
-mod kv_gather_dynamic;
 #[cfg(feature = "dkr-kv-cache-ops")]
 mod kv_cache_ops_dynamic;
-#[cfg(feature = "dkr-paged-decode")]
-mod paged_decode_dynamic;
-#[cfg(feature = "dkr-paged-fp8")]
-mod paged_fp8_dynamic;
-#[cfg(feature = "dkr-paged-v2")]
-mod paged_v2_dynamic;
-#[cfg(feature = "dkr-paged-options")]
-mod paged_options_dynamic;
+#[cfg(feature = "dkr-kv-gather")]
+mod kv_gather_dynamic;
 #[cfg(feature = "dkr-kv-scales")]
 mod kv_scales_dynamic;
 #[cfg(not(feature = "dkr-paged-catalog-only"))]
 mod mla;
 mod paged_attention;
+#[cfg(feature = "dkr-paged-decode")]
+mod paged_decode_dynamic;
+#[cfg(feature = "dkr-paged-fp8")]
+mod paged_fp8_dynamic;
+#[cfg(feature = "dkr-paged-options")]
+mod paged_options_dynamic;
+#[cfg(feature = "dkr-paged-v2")]
+mod paged_v2_dynamic;
 mod scale_update;
 pub use cache::{copy_blocks, swap_blocks};
 use candle_core::cuda::cudarc::{
@@ -68,15 +79,15 @@ pub use fa3::{
 pub use flash_attn_sinks::{
     flash_attn_sinks, flash_attn_sinks_varlen, flash_attn_sinks_varlen_packed,
 };
-pub use flashinfer::{is_flashinfer_cache, FlashInferDecodeScratch};
 #[cfg(not(feature = "dkr-flashinfer-decode"))]
 pub use flashinfer::flashinfer_decode;
+pub use flashinfer::{is_flashinfer_cache, FlashInferDecodeScratch};
 #[cfg(feature = "dkr-flashinfer-decode")]
 mod flashinfer_decode_dynamic;
-#[cfg(feature = "dkr-flashinfer-decode")]
-pub use flashinfer_decode_dynamic::flashinfer_decode;
 #[cfg(not(feature = "dkr-flashinfer-hnd-io"))]
 pub use flashinfer::{gather_kv_cache_flashinfer, reshape_and_cache_flashinfer};
+#[cfg(feature = "dkr-flashinfer-decode")]
+pub use flashinfer_decode_dynamic::flashinfer_decode;
 #[cfg(feature = "dkr-flashinfer-hnd-io")]
 mod flashinfer_hnd_io_dynamic;
 #[cfg(feature = "dkr-flashinfer-hnd-io")]
@@ -88,12 +99,12 @@ pub use mla::flashinfer_mla_decode;
 mod flashinfer_fastdiv;
 #[cfg(feature = "dkr-mla-decode")]
 mod mla_decode_dynamic;
-#[cfg(feature = "dkr-mla-decode")]
-pub use mla_decode_dynamic::flashinfer_mla_decode;
 #[cfg(not(feature = "dkr-mla-cache-io"))]
 pub use mla::{concat_and_cache_mla, gather_mla_cache};
 #[cfg(feature = "dkr-mla-cache-io")]
 pub use mla_cache_io_dynamic::{concat_and_cache_mla, gather_mla_cache};
+#[cfg(feature = "dkr-mla-decode")]
+pub use mla_decode_dynamic::flashinfer_mla_decode;
 pub use paged_attention::{paged_attention, paged_attention_with_window, reshape_and_cache};
 pub use scale_update::kv_scale_update;
 

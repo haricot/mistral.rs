@@ -150,9 +150,7 @@ pub fn selective_scan_cuda(
     dt_min: f32,
     dt_max: f32,
 ) -> candle_core::Result<candle_core::Tensor> {
-    super::ssm_dynamic::selective_scan_cuda(
-        x, dt, a, b, c, d, dt_bias, state, dt_min, dt_max,
-    )
+    super::ssm_dynamic::selective_scan_cuda(x, dt, a, b, c, d, dt_bias, state, dt_min, dt_max)
 }
 
 #[cfg(not(feature = "cuda"))]

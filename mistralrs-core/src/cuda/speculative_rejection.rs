@@ -427,16 +427,46 @@ impl InplaceOp1 for SparseRejectionKernelLaunch {
         let outcomes = storage.as_cuda_slice_mut::<u32>()?;
         let allocation_elems = outcomes.len();
         let (outcomes_ptr, outcomes_guard) = outcomes.device_ptr_mut(&stream);
-        let count = usize::try_from(self.batch).map_err(candle_core::Error::wrap)?.checked_mul(3).ok_or_else(|| candle_core::Error::msg("rejection outcome span"))?;
-        let outcomes_ptr = crate::ops::cuda_large_topk_address(outcomes_ptr, layout.start_offset(), count, allocation_elems, 4)? as *mut u32;
+        let count = usize::try_from(self.batch)
+            .map_err(candle_core::Error::wrap)?
+            .checked_mul(3)
+            .ok_or_else(|| candle_core::Error::msg("rejection outcome span"))?;
+        let outcomes_ptr = crate::ops::cuda_large_topk_address(
+            outcomes_ptr,
+            layout.start_offset(),
+            count,
+            allocation_elems,
+            4,
+        )? as *mut u32;
         #[cfg(feature = "dkr-static-closure-probe")]
         unsafe {
-            if matches!(self.mode, SparseRejectionMode::BoundedTopK { .. }) != self.packed_k.is_some() {
+            if matches!(self.mode, SparseRejectionMode::BoundedTopK { .. })
+                != self.packed_k.is_some()
+            {
                 candle_core::bail!("rejection mode/packed width mismatch");
             }
-            super::sampling_dynamic::launch_rejection(&device, &stream, [self.target_ptr as u64, self.draft_ptr as u64, self.q_ids_ptr as u64, self.q_probs_ptr as u64,
-                self.temperature_ptr as u64, self.top_k_ptr as u64, self.top_p_ptr as u64, self.min_p_ptr as u64, self.accept_ptr as u64, self.sample_ptr as u64, outcomes_ptr as u64],
-                self.batch, self.drafts, self.vocab, self.q_width, self.packed_k)?;
+            super::sampling_dynamic::launch_rejection(
+                &device,
+                &stream,
+                [
+                    self.target_ptr as u64,
+                    self.draft_ptr as u64,
+                    self.q_ids_ptr as u64,
+                    self.q_probs_ptr as u64,
+                    self.temperature_ptr as u64,
+                    self.top_k_ptr as u64,
+                    self.top_p_ptr as u64,
+                    self.min_p_ptr as u64,
+                    self.accept_ptr as u64,
+                    self.sample_ptr as u64,
+                    outcomes_ptr as u64,
+                ],
+                self.batch,
+                self.drafts,
+                self.vocab,
+                self.q_width,
+                self.packed_k,
+            )?;
         }
         #[cfg(not(feature = "dkr-static-closure-probe"))]
         unsafe {
@@ -1431,26 +1461,85 @@ fn sparse_rejection_cuda_device_with_outcomes(
     let dev = target_storage.device();
     let stream = dev.cuda_stream();
     let (target_ptr, target_guard) = target_slice.device_ptr(&stream);
-    let target_ptr = crate::ops::cuda_large_topk_address(target_ptr, target_layout.start_offset(), kernel_target.elem_count(), target_slice.len(), 4)? as *const f32;
+    let target_ptr = crate::ops::cuda_large_topk_address(
+        target_ptr,
+        target_layout.start_offset(),
+        kernel_target.elem_count(),
+        target_slice.len(),
+        4,
+    )? as *const f32;
     let (draft_ptr, draft_guard) = draft_slice.device_ptr(&stream);
-    let draft_ptr = crate::ops::cuda_large_topk_address(draft_ptr, draft_layout.start_offset(), input.draft_tokens.elem_count(), draft_slice.len(), 4)? as *const u32;
+    let draft_ptr = crate::ops::cuda_large_topk_address(
+        draft_ptr,
+        draft_layout.start_offset(),
+        input.draft_tokens.elem_count(),
+        draft_slice.len(),
+        4,
+    )? as *const u32;
     let (q_ids_ptr, q_ids_guard) = q_ids_slice.device_ptr(&stream);
-    let q_ids_ptr = crate::ops::cuda_large_topk_address(q_ids_ptr, q_ids_layout.start_offset(), input.q_token_ids.elem_count(), q_ids_slice.len(), 4)? as *const u32;
+    let q_ids_ptr = crate::ops::cuda_large_topk_address(
+        q_ids_ptr,
+        q_ids_layout.start_offset(),
+        input.q_token_ids.elem_count(),
+        q_ids_slice.len(),
+        4,
+    )? as *const u32;
     let (q_probs_ptr, q_probs_guard) = q_probs_slice.device_ptr(&stream);
-    let q_probs_ptr = crate::ops::cuda_large_topk_address(q_probs_ptr, q_probs_layout.start_offset(), input.q_probs.elem_count(), q_probs_slice.len(), 4)? as *const f32;
+    let q_probs_ptr = crate::ops::cuda_large_topk_address(
+        q_probs_ptr,
+        q_probs_layout.start_offset(),
+        input.q_probs.elem_count(),
+        q_probs_slice.len(),
+        4,
+    )? as *const f32;
     let (temperature_ptr, temperature_guard) = temperature_slice.device_ptr(&stream);
-    let temperature_ptr =
-        crate::ops::cuda_large_topk_address(temperature_ptr, temperature_layout.start_offset(), input.inverse_temperatures.elem_count(), temperature_slice.len(), 4)? as *const f32;
+    let temperature_ptr = crate::ops::cuda_large_topk_address(
+        temperature_ptr,
+        temperature_layout.start_offset(),
+        input.inverse_temperatures.elem_count(),
+        temperature_slice.len(),
+        4,
+    )? as *const f32;
     let (top_k_ptr, top_k_guard) = top_k_slice.device_ptr(&stream);
-    let top_k_ptr = crate::ops::cuda_large_topk_address(top_k_ptr, top_k_layout.start_offset(), input.target_top_k.elem_count(), top_k_slice.len(), 4)? as *const u32;
+    let top_k_ptr = crate::ops::cuda_large_topk_address(
+        top_k_ptr,
+        top_k_layout.start_offset(),
+        input.target_top_k.elem_count(),
+        top_k_slice.len(),
+        4,
+    )? as *const u32;
     let (top_p_ptr, top_p_guard) = top_p_slice.device_ptr(&stream);
-    let top_p_ptr = crate::ops::cuda_large_topk_address(top_p_ptr, top_p_layout.start_offset(), input.top_p.elem_count(), top_p_slice.len(), 4)? as *const f32;
+    let top_p_ptr = crate::ops::cuda_large_topk_address(
+        top_p_ptr,
+        top_p_layout.start_offset(),
+        input.top_p.elem_count(),
+        top_p_slice.len(),
+        4,
+    )? as *const f32;
     let (min_p_ptr, min_p_guard) = min_p_slice.device_ptr(&stream);
-    let min_p_ptr = crate::ops::cuda_large_topk_address(min_p_ptr, min_p_layout.start_offset(), input.min_p.elem_count(), min_p_slice.len(), 4)? as *const f32;
+    let min_p_ptr = crate::ops::cuda_large_topk_address(
+        min_p_ptr,
+        min_p_layout.start_offset(),
+        input.min_p.elem_count(),
+        min_p_slice.len(),
+        4,
+    )? as *const f32;
     let (accept_ptr, accept_guard) = accept_slice.device_ptr(&stream);
-    let accept_ptr = crate::ops::cuda_large_topk_address(accept_ptr, accept_layout.start_offset(), input.accept_uniforms.elem_count(), accept_slice.len(), 4)? as *const f32;
+    let accept_ptr = crate::ops::cuda_large_topk_address(
+        accept_ptr,
+        accept_layout.start_offset(),
+        input.accept_uniforms.elem_count(),
+        accept_slice.len(),
+        4,
+    )? as *const f32;
     let (sample_ptr, sample_guard) = sample_slice.device_ptr(&stream);
-    let sample_ptr = crate::ops::cuda_large_topk_address(sample_ptr, sample_layout.start_offset(), input.sample_uniforms.elem_count(), sample_slice.len(), 4)? as *const f32;
+    let sample_ptr = crate::ops::cuda_large_topk_address(
+        sample_ptr,
+        sample_layout.start_offset(),
+        input.sample_uniforms.elem_count(),
+        sample_slice.len(),
+        4,
+    )? as *const f32;
 
     let outcomes = match outcomes {
         Some(outcomes) => {

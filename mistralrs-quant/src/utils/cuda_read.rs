@@ -52,34 +52,57 @@ impl<'a> CudaReadView<'a> {
     // owned by Candle and the returned guard records usage on the launch stream.
     #[cfg(feature = "dkr-static-closure-probe")]
     pub(crate) fn read_checked_bytes<'b>(
-        &'b self, stream: &'b CudaStream, bytes: usize,
+        &'b self,
+        stream: &'b CudaStream,
+        bytes: usize,
     ) -> Result<(u64, SyncOnDrop<'b>)> {
-        use candle_core::cuda::cudarc::driver::{DevicePtr,DeviceSlice};
-        let Storage::Cuda(storage) = &*self.storage else { unreachable!() };
+        use candle_core::cuda::cudarc::driver::{DevicePtr, DeviceSlice};
+        let Storage::Cuda(storage) = &*self.storage else {
+            unreachable!()
+        };
         macro_rules! read {
             ($ty:ty) => {{
-                let slice=storage.as_cuda_slice::<$ty>()?;
-                let width=std::mem::size_of::<$ty>();
-                if slice.stream().context().cu_ctx()!=stream.context().cu_ctx() ||
-                    self.offset.checked_mul(width).and_then(|start|start.checked_add(bytes))
-                    .zip(slice.len().checked_mul(width)).is_none_or(|(end,len)|end>len) {
+                let slice = storage.as_cuda_slice::<$ty>()?;
+                let width = std::mem::size_of::<$ty>();
+                if slice.stream().context().cu_ctx() != stream.context().cu_ctx()
+                    || self
+                        .offset
+                        .checked_mul(width)
+                        .and_then(|start| start.checked_add(bytes))
+                        .zip(slice.len().checked_mul(width))
+                        .is_none_or(|(end, len)| end > len)
+                {
                     candle_core::bail!("embedding raw view exceeds allocation or context");
                 }
-                let (base,guard)=slice.device_ptr(stream);
-                let offset=self.offset.checked_mul(width).ok_or_else(||candle_core::Error::msg("embedding raw offset overflow"))?;
-                let ptr=base.checked_add(u64::try_from(offset).map_err(candle_core::Error::wrap)?)
-                    .ok_or_else(||candle_core::Error::msg("embedding raw address overflow"))?;
-                if base==0 || ptr==0 || ptr.checked_add(u64::try_from(bytes).map_err(candle_core::Error::wrap)?).is_none(){
+                let (base, guard) = slice.device_ptr(stream);
+                let offset = self
+                    .offset
+                    .checked_mul(width)
+                    .ok_or_else(|| candle_core::Error::msg("embedding raw offset overflow"))?;
+                let ptr = base
+                    .checked_add(u64::try_from(offset).map_err(candle_core::Error::wrap)?)
+                    .ok_or_else(|| candle_core::Error::msg("embedding raw address overflow"))?;
+                if base == 0
+                    || ptr == 0
+                    || ptr
+                        .checked_add(u64::try_from(bytes).map_err(candle_core::Error::wrap)?)
+                        .is_none()
+                {
                     candle_core::bail!("embedding raw pointer span invalid");
                 }
-                (ptr,guard)
+                (ptr, guard)
             }};
         }
-        Ok(match self.storage.dtype(){
-            DType::U8=>read!(u8),DType::U32=>read!(u32),DType::I32=>read!(i32),DType::I64=>read!(i64),
-            DType::F32=>read!(f32),DType::F16=>read!(half::f16),DType::BF16=>read!(half::bf16),
-            DType::F8E4M3=>read!(float8::F8E4M3),
-            dt=>candle_core::bail!("unsupported embedding raw dtype {dt:?}"),
+        Ok(match self.storage.dtype() {
+            DType::U8 => read!(u8),
+            DType::U32 => read!(u32),
+            DType::I32 => read!(i32),
+            DType::I64 => read!(i64),
+            DType::F32 => read!(f32),
+            DType::F16 => read!(half::f16),
+            DType::BF16 => read!(half::bf16),
+            DType::F8E4M3 => read!(float8::F8E4M3),
+            dt => candle_core::bail!("unsupported embedding raw dtype {dt:?}"),
         })
     }
 

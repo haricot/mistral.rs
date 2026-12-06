@@ -20,16 +20,12 @@ pub fn mxfp4_matmul(
     bias: Option<&Tensor>,
 ) -> Result<Tensor> {
     #[cfg(feature = "dkr-quant-gemv")]
-    if let Some(output) = crate::quantized_gemv_dynamic::try_mxfp4(
-        input, weight, scale, bias,
-    )? {
+    if let Some(output) = crate::quantized_gemv_dynamic::try_mxfp4(input, weight, scale, bias)? {
         return Ok(output);
     }
 
     #[cfg(feature = "dkr-quant-gemm")]
-    if let Some(output) = crate::quantized_gemm_dynamic::try_mxfp4(
-        input, weight, scale, bias,
-    )? {
+    if let Some(output) = crate::quantized_gemm_dynamic::try_mxfp4(input, weight, scale, bias)? {
         return Ok(output);
     }
 

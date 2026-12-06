@@ -8,9 +8,9 @@ use candle_core::{
     CudaStorage, DType, Device, Layout, Result, Storage, Tensor,
 };
 use mistralrs_kernel_runtime::{
+    launch_plan_cache::LaunchPlanCache,
     universal::{Argument, ElementType, LaunchRequest},
     universal_cuda::{KernelExecutionCache, PrevalidatedLaunchPlan},
-    launch_plan_cache::LaunchPlanCache,
 };
 use std::{cell::RefCell, sync::OnceLock};
 
@@ -36,8 +36,9 @@ fn catalog() -> Result<&'static KernelExecutionCache> {
         .get_or_init(|| {
             KernelExecutionCache::package_root()
                 .ok_or_else(|| format!("{PACKAGE_ROOT_ENV} must point to external CUDA packages"))
-                .and_then(|root| KernelExecutionCache::discover(&root)
-                    .map_err(|error| error.to_string()))
+                .and_then(|root| {
+                    KernelExecutionCache::discover(&root).map_err(|error| error.to_string())
+                })
         })
         .as_ref()
         .map_err(|error| candle_core::Error::Msg(error.clone()))
@@ -70,9 +71,15 @@ fn prepare(key: ScaleKey, device: &Device) -> Result<PrevalidatedLaunchPlan> {
             tensor(dtype, key.elements),
             tensor(ElementType::F32, 1),
             tensor(ElementType::F32, 1),
-            Argument::Scalar { dtype: ElementType::U64 },
+            Argument::Scalar {
+                dtype: ElementType::U64,
+            },
         ],
-        grid: [u32::try_from(blocks).map_err(candle_core::Error::wrap)?, 1, 1],
+        grid: [
+            u32::try_from(blocks).map_err(candle_core::Error::wrap)?,
+            1,
+            1,
+        ],
         max_dynamic_shared_mem_bytes: SHARED_BYTES,
     };
     let prepared = catalog()?
@@ -149,15 +156,19 @@ pub(super) fn update_if_supported(
                     ($ty:ty) => {{
                         let (key_ptr, _kg) = key.as_cuda_slice::<$ty>()?.device_ptr(&stream);
                         let (value_ptr, _vg) = value.as_cuda_slice::<$ty>()?.device_ptr(&stream);
-                        let (ks_ptr, _ksg) = k_scales_storage
-                            .as_cuda_slice::<f32>()?.device_ptr(&stream);
-                        let (vs_ptr, _vsg) = v_scales_storage
-                            .as_cuda_slice::<f32>()?.device_ptr(&stream);
+                        let (ks_ptr, _ksg) =
+                            k_scales_storage.as_cuda_slice::<f32>()?.device_ptr(&stream);
+                        let (vs_ptr, _vsg) =
+                            v_scales_storage.as_cuda_slice::<f32>()?.device_ptr(&stream);
                         unsafe {
                             plan.with_prevalidated_launch(|function, config| {
                                 let mut builder = stream.launch_builder(function);
-                                builder.arg(&key_ptr).arg(&value_ptr)
-                                    .arg(&ks_ptr).arg(&vs_ptr).arg(&count);
+                                builder
+                                    .arg(&key_ptr)
+                                    .arg(&value_ptr)
+                                    .arg(&ks_ptr)
+                                    .arg(&vs_ptr)
+                                    .arg(&count);
                                 builder.launch(config)?;
                                 Ok(())
                             })
@@ -191,12 +202,14 @@ mod tests {
                 vec![-480.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
                 (2, 4),
                 &device,
-            )?.to_dtype(dtype)?;
+            )?
+            .to_dtype(dtype)?;
             let value = Tensor::from_vec(
                 vec![120.0f32, -60.0, 2.0, -3.0, 4.0, -5.0, 6.0, -7.0],
                 (2, 4),
                 &device,
-            )?.to_dtype(dtype)?;
+            )?
+            .to_dtype(dtype)?;
             let k_scale = Tensor::from_vec(vec![0.01f32], (1,), &device)?;
             let v_scale = Tensor::from_vec(vec![0.25f32], (1,), &device)?;
             super::super::scale_update::kv_scale_update(&key, &value, &k_scale, &v_scale)?;
@@ -204,7 +217,10 @@ mod tests {
             assert!((k_scale.to_vec1::<f32>()?[0] - 2.0).abs() < 1e-6);
             assert!((v_scale.to_vec1::<f32>()?[0] - 0.5).abs() < 1e-6);
             super::super::scale_update::kv_scale_update(&key, &value, &k_scale, &v_scale)?;
-            assert_eq!(cached, THREAD_LAUNCH_PLANS.with(|plans| plans.borrow().len()));
+            assert_eq!(
+                cached,
+                THREAD_LAUNCH_PLANS.with(|plans| plans.borrow().len())
+            );
             assert!((k_scale.to_vec1::<f32>()?[0] - 2.0).abs() < 1e-6);
             assert!((v_scale.to_vec1::<f32>()?[0] - 0.5).abs() < 1e-6);
         }

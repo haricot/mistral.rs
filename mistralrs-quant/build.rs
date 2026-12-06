@@ -144,9 +144,16 @@ fn main() -> Result<(), String> {
 
     #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
     {
-        assert!(!cfg!(any(feature = "cuda-legacy", feature = "cuda-legacy-bf16",
-            feature = "cuda-legacy-fp8", feature = "cuda-legacy-fp4", feature = "cutile")),
-            "DKR closure probe cannot include legacy CUDA producers");
+        assert!(
+            !cfg!(any(
+                feature = "cuda-legacy",
+                feature = "cuda-legacy-bf16",
+                feature = "cuda-legacy-fp8",
+                feature = "cuda-legacy-fp4",
+                feature = "cutile"
+            )),
+            "DKR closure probe cannot include legacy CUDA producers"
+        );
         println!("cargo:rerun-if-changed=build.rs");
         println!("cargo:warning=DKR_STATIC_PRODUCER_DISABLED component=mistralrs-quant mode=closure-probe");
         return Ok(());

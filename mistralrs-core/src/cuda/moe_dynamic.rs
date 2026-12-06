@@ -211,11 +211,7 @@ where
                     prepared.manifest.block[1..] == [1, 1],
                     "DKR MoE requires a one-dimensional launch block"
                 );
-                request.grid = [
-                    output_count_u32.div_ceil(prepared.manifest.block[0]),
-                    1,
-                    1,
-                ];
+                request.grid = [output_count_u32.div_ceil(prepared.manifest.block[0]), 1, 1];
                 prepared
                     .prevalidate_launch(&request, device)
                     .map_err(|error| candle_core::Error::msg(error.to_string()))
@@ -335,7 +331,10 @@ mod tests {
                 .prepared_count()
                 .map_err(|error| candle_core::Error::Msg(error.to_string()))?;
             assert_eq!(prepared_before, prepared_after);
-            assert_eq!(plans_before, THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len()));
+            assert_eq!(
+                plans_before,
+                THREAD_LAUNCH_PLANS.with(|hot| hot.borrow().len())
+            );
             let repeated = repeated
                 .to_dtype(DType::F32)?
                 .to_device(&Device::Cpu)?

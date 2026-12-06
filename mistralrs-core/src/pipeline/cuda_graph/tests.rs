@@ -1155,15 +1155,22 @@ fn dkr_graph_copy_contiguous_offset_capture() -> anyhow::Result<()> {
     let output = Var::from_tensor(&Tensor::from_vec(vec![77u32, 0, 0, 0, 88], 5, &device)?)?;
     let source = input.as_detached_tensor().narrow(0, 1, 3)?;
     let dest = output.as_detached_tensor().narrow(0, 1, 3)?;
-    let (graph, ()) = capture_test_graph(&stream, || crate::cuda::graph::copy_tensor(&source, &dest))?;
+    let (graph, ()) =
+        capture_test_graph(&stream, || crate::cuda::graph::copy_tensor(&source, &dest))?;
     graph.upload()?;
     graph.launch()?;
     stream.synchronize()?;
-    assert_eq!(output.as_detached_tensor().to_vec1::<u32>()?, vec![77, 1, 2, 3, 88]);
+    assert_eq!(
+        output.as_detached_tensor().to_vec1::<u32>()?,
+        vec![77, 1, 2, 3, 88]
+    );
     input.set(&Tensor::from_vec(vec![11u32, 9, 8, 7, 99], 5, &device)?)?;
     graph.launch()?;
     stream.synchronize()?;
-    assert_eq!(output.as_detached_tensor().to_vec1::<u32>()?, vec![77, 9, 8, 7, 88]);
+    assert_eq!(
+        output.as_detached_tensor().to_vec1::<u32>()?,
+        vec![77, 9, 8, 7, 88]
+    );
     Ok(())
 }
 

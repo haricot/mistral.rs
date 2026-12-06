@@ -97,26 +97,34 @@ pub(crate) fn try_cuda_rms_norm_strided_4d(
                 let xp = src_ptr as u64;
                 let wp = weight_ptr as u64;
                 let yp = out_ptr as u64;
-                ap::with_plan(ap::Kind::Norm, dtype, &spans, grid, block, input.device(), |plan| {
-                    unsafe {
-                        plan.with_prevalidated_launch(|fun, cfg| {
-                            let mut b = stream.launch_builder(fun);
-                            b.arg(&xp)
-                                .arg(&wp)
-                                .arg(&yp)
-                                .arg(&packed[0])
-                                .arg(&packed[1])
-                                .arg(&batch_i32)
-                                .arg(&heads_i32)
-                                .arg(&seq_len_i32)
-                                .arg(&head_dim_i32)
-                                .arg(&eps);
-                            b.launch(cfg)?;
-                            Ok(())
-                        })
-                    }
-                    .map_err(|e| candle_core::Error::msg(e.to_string()))
-                })?;
+                ap::with_plan(
+                    ap::Kind::Norm,
+                    dtype,
+                    &spans,
+                    grid,
+                    block,
+                    input.device(),
+                    |plan| {
+                        unsafe {
+                            plan.with_prevalidated_launch(|fun, cfg| {
+                                let mut b = stream.launch_builder(fun);
+                                b.arg(&xp)
+                                    .arg(&wp)
+                                    .arg(&yp)
+                                    .arg(&packed[0])
+                                    .arg(&packed[1])
+                                    .arg(&batch_i32)
+                                    .arg(&heads_i32)
+                                    .arg(&seq_len_i32)
+                                    .arg(&head_dim_i32)
+                                    .arg(&eps);
+                                b.launch(cfg)?;
+                                Ok(())
+                            })
+                        }
+                        .map_err(|e| candle_core::Error::msg(e.to_string()))
+                    },
+                )?;
             }
             #[cfg(not(feature = "dkr-static-closure-probe"))]
             unsafe {
@@ -1624,7 +1632,8 @@ pub(crate) fn try_cuda_qk_rms_norm_rope(
                 let _ = $dtype_id;
                 use crate::cuda::attention_prep_dynamic as ap;
                 use candle_core::cuda_backend::cudarc::driver::PushKernelArg;
-                let (grid, block) = ap::geometry(batch, q_heads, k_heads, seq_len, head_dim, false)?;
+                let (grid, block) =
+                    ap::geometry(batch, q_heads, k_heads, seq_len, head_dim, false)?;
                 let q_packed = ap::strides(q_stride)?;
                 let k_packed = ap::strides(k_stride)?;
                 if cos_rows == 0 {
@@ -1644,62 +1653,79 @@ pub(crate) fn try_cuda_qk_rms_norm_rope(
                     q_elem_count,
                     k_elem_count.max(1),
                 ];
-                ap::with_plan(ap::Kind::Qk, dtype, &spans, grid, block, q.device(), |plan| {
-                    unsafe {
-                        plan.with_prevalidated_launch(|fun, cfg| {
-                            let mut builder = stream.launch_builder(fun);
-                            let a0 = q_ptr as u64;
-                            let a1 = if k_heads == 0 { q_ptr as u64 } else { k_ptr as u64 };
-                            let a2 = q_weight_ptr as u64;
-                            let a3 = k_weight_ptr as u64;
-                            let a4 = cos_ptr as u64;
-                            let a5 = sin_ptr as u64;
-                            let a6 = q_out_ptr as u64;
-                            let a7 = if k_heads == 0 { q_out_ptr as u64 } else { k_out_ptr as u64 };
-                            let a8 = q_packed[0];
-                            let a9 = q_packed[1];
-                            let a10 = k_packed[0];
-                            let a11 = k_packed[1];
-                            let a12 = batch_i32;
-                            let a13 = q_heads_i32;
-                            let a14 = k_heads_i32;
-                            let a15 = seq_len_i32;
-                            let a16 = head_dim_i32;
-                            let a17 = rot_dim_i32;
-                            let a18 = cos_batch_stride_i32;
-                            let a19 = q_eps;
-                            let a20 = k_eps;
-                            let a21 = i32::from(is_neox);
-                            let a22 = i32::from(output_layout == QkRopeOutputLayout::TokensFirst);
-                            builder.arg(&a0);
-                            builder.arg(&a1);
-                            builder.arg(&a2);
-                            builder.arg(&a3);
-                            builder.arg(&a4);
-                            builder.arg(&a5);
-                            builder.arg(&a6);
-                            builder.arg(&a7);
-                            builder.arg(&a8);
-                            builder.arg(&a9);
-                            builder.arg(&a10);
-                            builder.arg(&a11);
-                            builder.arg(&a12);
-                            builder.arg(&a13);
-                            builder.arg(&a14);
-                            builder.arg(&a15);
-                            builder.arg(&a16);
-                            builder.arg(&a17);
-                            builder.arg(&a18);
-                            builder.arg(&a19);
-                            builder.arg(&a20);
-                            builder.arg(&a21);
-                            builder.arg(&a22);
-                            builder.launch(cfg)?;
-                            Ok(())
-                        })
-                    }
-                    .map_err(|e| candle_core::Error::msg(e.to_string()))
-                })?;
+                ap::with_plan(
+                    ap::Kind::Qk,
+                    dtype,
+                    &spans,
+                    grid,
+                    block,
+                    q.device(),
+                    |plan| {
+                        unsafe {
+                            plan.with_prevalidated_launch(|fun, cfg| {
+                                let mut builder = stream.launch_builder(fun);
+                                let a0 = q_ptr as u64;
+                                let a1 = if k_heads == 0 {
+                                    q_ptr as u64
+                                } else {
+                                    k_ptr as u64
+                                };
+                                let a2 = q_weight_ptr as u64;
+                                let a3 = k_weight_ptr as u64;
+                                let a4 = cos_ptr as u64;
+                                let a5 = sin_ptr as u64;
+                                let a6 = q_out_ptr as u64;
+                                let a7 = if k_heads == 0 {
+                                    q_out_ptr as u64
+                                } else {
+                                    k_out_ptr as u64
+                                };
+                                let a8 = q_packed[0];
+                                let a9 = q_packed[1];
+                                let a10 = k_packed[0];
+                                let a11 = k_packed[1];
+                                let a12 = batch_i32;
+                                let a13 = q_heads_i32;
+                                let a14 = k_heads_i32;
+                                let a15 = seq_len_i32;
+                                let a16 = head_dim_i32;
+                                let a17 = rot_dim_i32;
+                                let a18 = cos_batch_stride_i32;
+                                let a19 = q_eps;
+                                let a20 = k_eps;
+                                let a21 = i32::from(is_neox);
+                                let a22 =
+                                    i32::from(output_layout == QkRopeOutputLayout::TokensFirst);
+                                builder.arg(&a0);
+                                builder.arg(&a1);
+                                builder.arg(&a2);
+                                builder.arg(&a3);
+                                builder.arg(&a4);
+                                builder.arg(&a5);
+                                builder.arg(&a6);
+                                builder.arg(&a7);
+                                builder.arg(&a8);
+                                builder.arg(&a9);
+                                builder.arg(&a10);
+                                builder.arg(&a11);
+                                builder.arg(&a12);
+                                builder.arg(&a13);
+                                builder.arg(&a14);
+                                builder.arg(&a15);
+                                builder.arg(&a16);
+                                builder.arg(&a17);
+                                builder.arg(&a18);
+                                builder.arg(&a19);
+                                builder.arg(&a20);
+                                builder.arg(&a21);
+                                builder.arg(&a22);
+                                builder.launch(cfg)?;
+                                Ok(())
+                            })
+                        }
+                        .map_err(|e| candle_core::Error::msg(e.to_string()))
+                    },
+                )?;
             }
             #[cfg(not(feature = "dkr-static-closure-probe"))]
             crate::cuda::check_launch("qk_rms_norm_rope", unsafe {
@@ -1848,7 +1874,8 @@ pub(crate) fn try_cuda_rope_sincos_positions(
                 let _ = $dtype_id;
                 use crate::cuda::attention_prep_dynamic as ap;
                 use candle_core::cuda_backend::cudarc::driver::PushKernelArg;
-                let grid = u32::try_from(elements.div_ceil(256)).map_err(candle_core::Error::wrap)?;
+                let grid =
+                    u32::try_from(elements.div_ceil(256)).map_err(candle_core::Error::wrap)?;
                 let block = 256;
                 let spans = [rows, width, elements, elements];
                 ap::with_plan(
@@ -2185,7 +2212,8 @@ pub(crate) fn try_cuda_qk_rms_norm_rope_positions(
                 let _ = $dtype_id;
                 use crate::cuda::attention_prep_dynamic as ap;
                 use candle_core::cuda_backend::cudarc::driver::PushKernelArg;
-                let (grid, block) = ap::geometry(batch, q_heads, k_heads, seq_len, head_dim, false)?;
+                let (grid, block) =
+                    ap::geometry(batch, q_heads, k_heads, seq_len, head_dim, false)?;
                 let q_packed = ap::strides(q_stride)?;
                 let k_packed = ap::strides(k_stride)?;
                 let cache_rows_i32 = i32::try_from(cos_rows).map_err(candle_core::Error::wrap)?;
@@ -2207,64 +2235,80 @@ pub(crate) fn try_cuda_qk_rms_norm_rope_positions(
                     q_elem_count,
                     k_elem_count.max(1),
                 ];
-                ap::with_plan(ap::Kind::QkPos, dtype, &spans, grid, block, q.device(), |plan| {
-                    unsafe {
-                        plan.with_prevalidated_launch(|fun, cfg| {
-                            let mut builder = stream.launch_builder(fun);
-                            let a0 = q_ptr as u64;
-                            let a1 = if k_heads == 0 { q_ptr as u64 } else { k_ptr as u64 };
-                            let a2 = q_weight_ptr as u64;
-                            let a3 = k_weight_ptr as u64;
-                            let a4 = cos_ptr as u64;
-                            let a5 = sin_ptr as u64;
-                            let a6 = positions_ptr as u64;
-                            let a7 = q_out_ptr as u64;
-                            let a8 = if k_heads == 0 { q_out_ptr as u64 } else { k_out_ptr as u64 };
-                            let a9 = q_packed[0];
-                            let a10 = q_packed[1];
-                            let a11 = k_packed[0];
-                            let a12 = k_packed[1];
-                            let a13 = batch_i32;
-                            let a14 = q_heads_i32;
-                            let a15 = k_heads_i32;
-                            let a16 = seq_len_i32;
-                            let a17 = head_dim_i32;
-                            let a18 = rot_dim_i32;
-                            let a19 = q_eps;
-                            let a20 = k_eps;
-                            let a21 = i32::from(is_neox);
-                            let a22 = i32::from(output_token_major);
-                            let a23 = cache_rows_i32;
-                            builder.arg(&a0);
-                            builder.arg(&a1);
-                            builder.arg(&a2);
-                            builder.arg(&a3);
-                            builder.arg(&a4);
-                            builder.arg(&a5);
-                            builder.arg(&a6);
-                            builder.arg(&a7);
-                            builder.arg(&a8);
-                            builder.arg(&a9);
-                            builder.arg(&a10);
-                            builder.arg(&a11);
-                            builder.arg(&a12);
-                            builder.arg(&a13);
-                            builder.arg(&a14);
-                            builder.arg(&a15);
-                            builder.arg(&a16);
-                            builder.arg(&a17);
-                            builder.arg(&a18);
-                            builder.arg(&a19);
-                            builder.arg(&a20);
-                            builder.arg(&a21);
-                            builder.arg(&a22);
-                            builder.arg(&a23);
-                            builder.launch(cfg)?;
-                            Ok(())
-                        })
-                    }
-                    .map_err(|e| candle_core::Error::msg(e.to_string()))
-                })?;
+                ap::with_plan(
+                    ap::Kind::QkPos,
+                    dtype,
+                    &spans,
+                    grid,
+                    block,
+                    q.device(),
+                    |plan| {
+                        unsafe {
+                            plan.with_prevalidated_launch(|fun, cfg| {
+                                let mut builder = stream.launch_builder(fun);
+                                let a0 = q_ptr as u64;
+                                let a1 = if k_heads == 0 {
+                                    q_ptr as u64
+                                } else {
+                                    k_ptr as u64
+                                };
+                                let a2 = q_weight_ptr as u64;
+                                let a3 = k_weight_ptr as u64;
+                                let a4 = cos_ptr as u64;
+                                let a5 = sin_ptr as u64;
+                                let a6 = positions_ptr as u64;
+                                let a7 = q_out_ptr as u64;
+                                let a8 = if k_heads == 0 {
+                                    q_out_ptr as u64
+                                } else {
+                                    k_out_ptr as u64
+                                };
+                                let a9 = q_packed[0];
+                                let a10 = q_packed[1];
+                                let a11 = k_packed[0];
+                                let a12 = k_packed[1];
+                                let a13 = batch_i32;
+                                let a14 = q_heads_i32;
+                                let a15 = k_heads_i32;
+                                let a16 = seq_len_i32;
+                                let a17 = head_dim_i32;
+                                let a18 = rot_dim_i32;
+                                let a19 = q_eps;
+                                let a20 = k_eps;
+                                let a21 = i32::from(is_neox);
+                                let a22 = i32::from(output_token_major);
+                                let a23 = cache_rows_i32;
+                                builder.arg(&a0);
+                                builder.arg(&a1);
+                                builder.arg(&a2);
+                                builder.arg(&a3);
+                                builder.arg(&a4);
+                                builder.arg(&a5);
+                                builder.arg(&a6);
+                                builder.arg(&a7);
+                                builder.arg(&a8);
+                                builder.arg(&a9);
+                                builder.arg(&a10);
+                                builder.arg(&a11);
+                                builder.arg(&a12);
+                                builder.arg(&a13);
+                                builder.arg(&a14);
+                                builder.arg(&a15);
+                                builder.arg(&a16);
+                                builder.arg(&a17);
+                                builder.arg(&a18);
+                                builder.arg(&a19);
+                                builder.arg(&a20);
+                                builder.arg(&a21);
+                                builder.arg(&a22);
+                                builder.arg(&a23);
+                                builder.launch(cfg)?;
+                                Ok(())
+                            })
+                        }
+                        .map_err(|e| candle_core::Error::msg(e.to_string()))
+                    },
+                )?;
             }
             #[cfg(not(feature = "dkr-static-closure-probe"))]
             crate::cuda::check_launch("qk_rms_norm_rope_positions", unsafe {
@@ -2614,74 +2658,86 @@ pub(crate) fn try_cuda_qkv_rms_norm_rope_positions(
                     kv_elem_count,
                     kv_elem_count,
                 ];
-                ap::with_plan(ap::Kind::QkvPos, dtype, &spans, grid, block, q.device(), |plan| {
-                    unsafe {
-                        plan.with_prevalidated_launch(|fun, cfg| {
-                            let mut builder = stream.launch_builder(fun);
-                            let a0 = q_ptr as u64;
-                            let a1 = if k_heads == 0 { q_ptr as u64 } else { k_ptr as u64 };
-                            let a2 = v_ptr as u64;
-                            let a3 = q_weight_ptr as u64;
-                            let a4 = k_weight_ptr as u64;
-                            let a5 = v_weight_ptr as u64;
-                            let a6 = cos_ptr as u64;
-                            let a7 = sin_ptr as u64;
-                            let a8 = positions_ptr as u64;
-                            let a9 = q_out_ptr as u64;
-                            let a10 = k_out_ptr as u64;
-                            let a11 = v_out_ptr as u64;
-                            let a12 = q_packed[0];
-                            let a13 = q_packed[1];
-                            let a14 = k_packed[0];
-                            let a15 = k_packed[1];
-                            let a16 = v_packed[0];
-                            let a17 = v_packed[1];
-                            let a18 = batch_i32;
-                            let a19 = q_heads_i32;
-                            let a20 = k_heads_i32;
-                            let a21 = seq_len_i32;
-                            let a22 = head_dim_i32;
-                            let a23 = rot_dim_i32;
-                            let a24 = q_eps;
-                            let a25 = k_eps;
-                            let a26 = v_eps;
-                            let a27 = i32::from(is_neox);
-                            let a28 = cache_rows_i32;
-                            builder.arg(&a0);
-                            builder.arg(&a1);
-                            builder.arg(&a2);
-                            builder.arg(&a3);
-                            builder.arg(&a4);
-                            builder.arg(&a5);
-                            builder.arg(&a6);
-                            builder.arg(&a7);
-                            builder.arg(&a8);
-                            builder.arg(&a9);
-                            builder.arg(&a10);
-                            builder.arg(&a11);
-                            builder.arg(&a12);
-                            builder.arg(&a13);
-                            builder.arg(&a14);
-                            builder.arg(&a15);
-                            builder.arg(&a16);
-                            builder.arg(&a17);
-                            builder.arg(&a18);
-                            builder.arg(&a19);
-                            builder.arg(&a20);
-                            builder.arg(&a21);
-                            builder.arg(&a22);
-                            builder.arg(&a23);
-                            builder.arg(&a24);
-                            builder.arg(&a25);
-                            builder.arg(&a26);
-                            builder.arg(&a27);
-                            builder.arg(&a28);
-                            builder.launch(cfg)?;
-                            Ok(())
-                        })
-                    }
-                    .map_err(|e| candle_core::Error::msg(e.to_string()))
-                })?;
+                ap::with_plan(
+                    ap::Kind::QkvPos,
+                    dtype,
+                    &spans,
+                    grid,
+                    block,
+                    q.device(),
+                    |plan| {
+                        unsafe {
+                            plan.with_prevalidated_launch(|fun, cfg| {
+                                let mut builder = stream.launch_builder(fun);
+                                let a0 = q_ptr as u64;
+                                let a1 = if k_heads == 0 {
+                                    q_ptr as u64
+                                } else {
+                                    k_ptr as u64
+                                };
+                                let a2 = v_ptr as u64;
+                                let a3 = q_weight_ptr as u64;
+                                let a4 = k_weight_ptr as u64;
+                                let a5 = v_weight_ptr as u64;
+                                let a6 = cos_ptr as u64;
+                                let a7 = sin_ptr as u64;
+                                let a8 = positions_ptr as u64;
+                                let a9 = q_out_ptr as u64;
+                                let a10 = k_out_ptr as u64;
+                                let a11 = v_out_ptr as u64;
+                                let a12 = q_packed[0];
+                                let a13 = q_packed[1];
+                                let a14 = k_packed[0];
+                                let a15 = k_packed[1];
+                                let a16 = v_packed[0];
+                                let a17 = v_packed[1];
+                                let a18 = batch_i32;
+                                let a19 = q_heads_i32;
+                                let a20 = k_heads_i32;
+                                let a21 = seq_len_i32;
+                                let a22 = head_dim_i32;
+                                let a23 = rot_dim_i32;
+                                let a24 = q_eps;
+                                let a25 = k_eps;
+                                let a26 = v_eps;
+                                let a27 = i32::from(is_neox);
+                                let a28 = cache_rows_i32;
+                                builder.arg(&a0);
+                                builder.arg(&a1);
+                                builder.arg(&a2);
+                                builder.arg(&a3);
+                                builder.arg(&a4);
+                                builder.arg(&a5);
+                                builder.arg(&a6);
+                                builder.arg(&a7);
+                                builder.arg(&a8);
+                                builder.arg(&a9);
+                                builder.arg(&a10);
+                                builder.arg(&a11);
+                                builder.arg(&a12);
+                                builder.arg(&a13);
+                                builder.arg(&a14);
+                                builder.arg(&a15);
+                                builder.arg(&a16);
+                                builder.arg(&a17);
+                                builder.arg(&a18);
+                                builder.arg(&a19);
+                                builder.arg(&a20);
+                                builder.arg(&a21);
+                                builder.arg(&a22);
+                                builder.arg(&a23);
+                                builder.arg(&a24);
+                                builder.arg(&a25);
+                                builder.arg(&a26);
+                                builder.arg(&a27);
+                                builder.arg(&a28);
+                                builder.launch(cfg)?;
+                                Ok(())
+                            })
+                        }
+                        .map_err(|e| candle_core::Error::msg(e.to_string()))
+                    },
+                )?;
             }
             #[cfg(not(feature = "dkr-static-closure-probe"))]
             crate::cuda::check_launch("qkv_rms_norm_rope_positions", unsafe {

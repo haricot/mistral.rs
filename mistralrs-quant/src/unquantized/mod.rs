@@ -89,9 +89,7 @@ impl UnquantLinear {
         // Experimental DKR reference GEMM; cuBLAS remains the default without
         // the explicit feature, preserving all existing performance paths.
         #[cfg(feature = "dkr-gemm")]
-        if let Some(output) =
-            dense_gemm_dynamic::try_gemm(&input, &self.w, self.b.as_ref())?
-        {
+        if let Some(output) = dense_gemm_dynamic::try_gemm(&input, &self.w, self.b.as_ref())? {
             return output.reshape(output_shape);
         }
 

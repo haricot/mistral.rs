@@ -211,36 +211,36 @@ pub fn compare(actual: &[f32], expected: &[f32]) -> Result<f32> {
     Ok(max_error)
 }
 
-pub mod profile;
-pub mod universal;
-pub mod model_scope;
-pub mod math_policy;
-pub mod numerical_qualification;
 pub mod cooperative;
 pub mod embedded;
 pub mod launch_plan_cache;
+pub mod math_policy;
+pub mod model_scope;
+pub mod numerical_qualification;
+pub mod profile;
+pub mod universal;
 
 #[cfg(feature = "cuda")]
 pub mod cuda;
 #[cfg(feature = "cuda")]
+pub mod mapped_memory;
+#[cfg(feature = "cuda")]
 pub mod session;
 #[cfg(feature = "cuda")]
 pub mod universal_cuda;
-#[cfg(feature = "cuda")]
-pub mod mapped_memory;
 
 /// Explicit process-local runtime evidence scope for qualification tests.
 pub use dkr_kernel_registry::telemetry::EvidenceGuard as RuntimeEvidenceGuard;
 pub fn runtime_evidence() -> serde_json::Value {
     dkr_kernel_registry::telemetry::snapshot_json()
-        .and_then(|s|serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(serde_json::Value::Null)
 }
 pub fn execution_evidence() -> serde_json::Value {
     let mut evidence = legacy_execution_evidence();
-    if let Some(snapshot)=dkr_kernel_registry::telemetry::snapshot_json() {
-        evidence["unified_dkr_runtime"]=serde_json::from_str(&snapshot)
-            .unwrap_or_else(|_|serde_json::json!({"error":"snapshot serialization"}));
+    if let Some(snapshot) = dkr_kernel_registry::telemetry::snapshot_json() {
+        evidence["unified_dkr_runtime"] = serde_json::from_str(&snapshot)
+            .unwrap_or_else(|_| serde_json::json!({"error":"snapshot serialization"}));
     }
     evidence
 }
