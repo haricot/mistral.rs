@@ -1,7 +1,7 @@
 use candle_core::{CpuStorage, CustomOp3, DType, Layout, Result, Shape, Tensor, D};
 use rayon::prelude::*;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
 #[cfg(any(feature = "cuda", feature = "metal"))]
 use candle_core::backend::BackendStorage;
@@ -11,7 +11,7 @@ use candle_core::cuda::CudaStorage;
 // Sources per mix including the partial one; matches the accumulators of the CUDA and Metal kernels.
 const MAX_SOURCES: usize = 16;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_query_mix(
         sources: *const f32,
@@ -136,7 +136,20 @@ impl CustomOp3 for QueryMix {
         ))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(
+        &self,
+        _sources: &CudaStorage,
+        _sources_l: &Layout,
+        _partial: &CudaStorage,
+        _partial_l: &Layout,
+        _queries: &CudaStorage,
+        _queries_l: &Layout,
+    ) -> Result<(CudaStorage, Shape)> {
+        candle_core::bail!("DKR_STATIC_CLOSURE: query_mix CUDA kernel requires migration");
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         sources: &CudaStorage,
@@ -266,7 +279,8 @@ pub fn query_mix(
     eps: f64,
 ) -> Result<Tensor> {
     let n_sources = sources.map_or(Ok(0), |sources| sources.dim(D::Minus2))?;
-    let fused = n_sources < MAX_SOURCES
+    let fused = !(cfg!(feature = "dkr-static-closure-probe") && partial.device().is_cuda())
+        && n_sources < MAX_SOURCES
         && sources
             .into_iter()
             .chain([partial, queries])

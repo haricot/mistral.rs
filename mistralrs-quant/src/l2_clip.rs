@@ -1,14 +1,14 @@
 use candle_core::{CpuStorage, CustomOp1, DType, Layout, Result, Shape, Tensor, D};
 use rayon::prelude::*;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
 #[cfg(any(feature = "cuda", feature = "metal"))]
 use candle_core::backend::BackendStorage;
 #[cfg(feature = "cuda")]
 use candle_core::cuda::CudaStorage;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_l2_clip(
         xs: *const f32,
@@ -54,7 +54,12 @@ impl CustomOp1 for L2Clip {
         Ok((CpuStorage::F32(out), layout.shape().clone()))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self, _storage: &CudaStorage, _layout: &Layout) -> Result<(CudaStorage, Shape)> {
+        candle_core::bail!("DKR_STATIC_CLOSURE: l2_clip CUDA kernel requires migration");
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(&self, storage: &CudaStorage, layout: &Layout) -> Result<(CudaStorage, Shape)> {
         let device = storage.device();
         let stream = device.cuda_stream();
@@ -132,7 +137,9 @@ fn composed(xs: &Tensor, threshold: f64, eps: f64) -> Result<Tensor> {
 
 /// Scales each row of the last dim to an L2 norm of at most `threshold`: `xs * min(1, threshold / (norm + eps))`.
 pub fn l2_clip(xs: &Tensor, threshold: f64, eps: f64) -> Result<Tensor> {
-    if xs.dtype() != DType::F32 {
+    if xs.dtype() != DType::F32
+        || (cfg!(feature = "dkr-static-closure-probe") && xs.device().is_cuda())
+    {
         return composed(xs, threshold, eps);
     }
     xs.contiguous()?.apply_op1_no_bwd(&L2Clip {

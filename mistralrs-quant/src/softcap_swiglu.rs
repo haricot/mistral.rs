@@ -1,21 +1,20 @@
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
+#[cfg(feature = "cuda")]
+use candle_core::cuda::CudaStorage;
 use candle_core::{
     backend::BackendStorage, CpuStorage, CustomOp1, DType, Layout, Result, Shape, Tensor, WithDType,
 };
 use rayon::prelude::*;
 
-#[cfg(feature = "cuda")]
-use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
-#[cfg(feature = "cuda")]
-use candle_core::cuda::CudaStorage;
-
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_F32: i32 = 0;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_F16: i32 = 1;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_BF16: i32 = 2;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_softcap_swiglu(
         gate_up: *const std::ffi::c_void,
@@ -70,7 +69,10 @@ impl SoftcapSwiglu {
     }
 
     // Kernel row width: 0 selects the interleaved layout.
-    #[cfg(any(feature = "cuda", feature = "metal"))]
+    #[cfg(any(
+        all(feature = "cuda", not(feature = "dkr-static-closure-probe")),
+        feature = "metal"
+    ))]
     fn kernel_width(&self, layout: &Layout) -> usize {
         match self.layout {
             GateUpLayout::Interleaved => 0,
@@ -123,7 +125,12 @@ impl CustomOp1 for SoftcapSwiglu {
         Ok((out, output_shape(layout)))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(&self, _storage: &CudaStorage, _layout: &Layout) -> Result<(CudaStorage, Shape)> {
+        candle_core::bail!("DKR_STATIC_CLOSURE: softcap_swiglu CUDA kernel requires migration");
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(&self, storage: &CudaStorage, layout: &Layout) -> Result<(CudaStorage, Shape)> {
         let device = storage.device();
         let stream = device.cuda_stream();
@@ -253,7 +260,7 @@ mod tests {
         check(&Device::Cpu, GateUpLayout::Split)
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     #[test]
     fn cuda_matches_composed_ops() -> Result<()> {
         let device = Device::new_cuda(0)?;

@@ -1,7 +1,7 @@
 use candle_core::{CpuStorage, CustomOp3, DType, Layout, Result, Shape, Tensor, D};
 use rayon::prelude::*;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
 #[cfg(any(feature = "cuda", feature = "metal"))]
 use candle_core::backend::BackendStorage;
@@ -21,7 +21,7 @@ fn fused_max_rows(device: &candle_core::Device) -> usize {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_message_gate(
         hidden: *const f32,
@@ -128,7 +128,20 @@ impl CustomOp3 for MessageGate {
         Ok((CpuStorage::F32(out), hidden_l.shape().clone()))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(
+        &self,
+        _hidden: &CudaStorage,
+        _hidden_l: &Layout,
+        _message: &CudaStorage,
+        _message_l: &Layout,
+        _weights: &CudaStorage,
+        _weights_l: &Layout,
+    ) -> Result<(CudaStorage, Shape)> {
+        candle_core::bail!("DKR_STATIC_CLOSURE: message_gate CUDA kernel requires migration");
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         hidden: &CudaStorage,
@@ -251,7 +264,8 @@ pub fn message_gate(
     eps: f64,
 ) -> Result<Tensor> {
     let rows = hidden.elem_count() / hidden.dim(D::Minus1)?;
-    let fused = rows <= fused_max_rows(hidden.device())
+    let fused = !(cfg!(feature = "dkr-static-closure-probe") && hidden.device().is_cuda())
+        && rows <= fused_max_rows(hidden.device())
         && [hidden, message, weights]
             .iter()
             .all(|tensor| tensor.dtype() == DType::F32);

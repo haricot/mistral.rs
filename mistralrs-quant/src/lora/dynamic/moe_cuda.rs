@@ -2303,7 +2303,7 @@ mod cuda {
     #[test]
     fn typed_routed_wmma_rounding_and_tails() -> Result<()> {
         use candle_core::{cuda::cudarc::driver::DeviceRepr, Device};
-        fn run<T: DeviceRepr + Copy>(
+        fn run<T: DeviceRepr + Copy + 'static>(
             device: &CudaDevice,
             dt: DType,
             convert: impl Fn(f32) -> T,

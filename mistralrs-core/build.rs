@@ -207,8 +207,7 @@ fn main() {
         println!("cargo:warning=DKR_STATIC_PRODUCER_DISABLED component=mistralrs-core mode=closure-probe");
     }
 
-    #[cfg(not(feature = "dkr-static-closure-probe"))]
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     {
         use std::path::PathBuf;
         let cuda_version_code = set_cuda_toolkit_version();

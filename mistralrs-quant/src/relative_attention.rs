@@ -1,26 +1,25 @@
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
+use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
+#[cfg(feature = "cuda")]
+use candle_core::cuda::CudaStorage;
 use candle_core::{
     backend::BackendStorage, CpuStorage, CustomOp3, DType, Device, Layout, Result, Shape, Tensor,
     WithDType,
 };
 use rayon::prelude::*;
 
-#[cfg(feature = "cuda")]
-use crate::utils::{slice_ptr_mut_on_stream, slice_ptr_on_stream};
-#[cfg(feature = "cuda")]
-use candle_core::cuda::CudaStorage;
-
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_F32: i32 = 0;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_F16: i32 = 1;
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 const CUDA_DTYPE_BF16: i32 = 2;
 // Matches RELATIVE_ATTENTION_THREADS: keys per tile and the most head dims one block covers.
 const PAGED_DECODE_THREADS: usize = 256;
 const CUDA_KEY_CACHE_RANK: usize = 5;
 const METAL_KEY_CACHE_RANK: usize = 4;
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_relative_sink_softmax(
         logits: *const std::ffi::c_void,
@@ -39,7 +38,7 @@ extern "C" {
     ) -> i32;
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct PagedDecodeParams {
@@ -55,7 +54,7 @@ struct PagedDecodeParams {
     scale: f32,
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
 extern "C" {
     fn launch_paged_relative_sink_decode(
         query: *const std::ffi::c_void,
@@ -101,6 +100,7 @@ impl PagedRelativeSinkDecode<'_> {
     pub fn supported(&self) -> bool {
         let dtype = self.query.dtype();
         let key_cache_rank = match self.query.device() {
+            Device::Cuda(_) if cfg!(feature = "dkr-static-closure-probe") => return false,
             Device::Cuda(_) => CUDA_KEY_CACHE_RANK,
             Device::Metal(_) => METAL_KEY_CACHE_RANK,
             Device::Cpu => return false,
@@ -131,7 +131,10 @@ impl PagedRelativeSinkDecode<'_> {
     }
 
     // Key tiles covering the longest attended span.
-    #[cfg(any(feature = "cuda", feature = "metal"))]
+    #[cfg(any(
+        all(feature = "cuda", not(feature = "dkr-static-closure-probe")),
+        feature = "metal"
+    ))]
     fn tiles(&self) -> usize {
         self.window
             .map_or(self.max_context, |w| w.min(self.max_context))
@@ -223,7 +226,14 @@ impl PagedRelativeSinkDecode<'_> {
         ))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn forward_cuda(&self) -> Result<Tensor> {
+        candle_core::bail!(
+            "DKR_STATIC_CLOSURE: paged_relative_sink_decode CUDA kernel requires migration"
+        );
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn forward_cuda(&self) -> Result<Tensor> {
         use candle_core::Storage;
         let (batch, heads, head_dim) = self.query.dims3()?;
@@ -744,7 +754,22 @@ impl CustomOp3 for Op {
         Ok((out, logits_l.shape().clone()))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", feature = "dkr-static-closure-probe"))]
+    fn cuda_fwd(
+        &self,
+        _logits: &CudaStorage,
+        _logits_l: &Layout,
+        _rel: &CudaStorage,
+        _rel_l: &Layout,
+        _sinks: &CudaStorage,
+        _sinks_l: &Layout,
+    ) -> Result<(CudaStorage, Shape)> {
+        candle_core::bail!(
+            "DKR_STATIC_CLOSURE: relative_sink_softmax CUDA kernel requires migration"
+        );
+    }
+
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     fn cuda_fwd(
         &self,
         logits: &CudaStorage,
@@ -966,14 +991,20 @@ mod tests {
         check(&Device::Cpu, Some(3))
     }
 
-    #[cfg(any(feature = "cuda", feature = "metal"))]
+    #[cfg(any(
+        all(feature = "cuda", not(feature = "dkr-static-closure-probe")),
+        feature = "metal"
+    ))]
     fn to_vec4(tensor: &Tensor) -> Result<Vec<Vec<Vec<Vec<f32>>>>> {
         (0..tensor.dim(0)?)
             .map(|i| tensor.get(i)?.to_vec3::<f32>())
             .collect()
     }
 
-    #[cfg(any(feature = "cuda", feature = "metal"))]
+    #[cfg(any(
+        all(feature = "cuda", not(feature = "dkr-static-closure-probe")),
+        feature = "metal"
+    ))]
     fn check_paged_decode(device: &Device, window: Option<usize>) -> Result<()> {
         let (heads, kv_heads, head_dim, block_size, x, extent) = (4, 2, 32, 16, 4, 6);
         // tables longer than either context leave whole key tiles empty
@@ -1058,7 +1089,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     #[test]
     fn cuda_paged_decode_matches_dense_attention() -> Result<()> {
         let device = Device::new_cuda(0)?;
@@ -1082,7 +1113,7 @@ mod tests {
         check(&device, Some(3))
     }
 
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "dkr-static-closure-probe")))]
     #[test]
     fn cuda_matches_masked_softmax() -> Result<()> {
         let device = Device::new_cuda(0)?;
