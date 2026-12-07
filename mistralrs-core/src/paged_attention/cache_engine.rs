@@ -31,36 +31,7 @@ pub(crate) fn configured_metal_cache_layout() -> Result<KvCacheLayout> {
 }
 
 #[cfg(cuda_unix)]
-fn cuda_supports_fp8(device: &Device) -> bool {
-    use candle_core::cuda::cudarc::driver::{result, sys};
-
-    if !mistralrs_paged_attn::USE_FP8 {
-        return false;
-    }
-    let Device::Cuda(cuda) = device else {
-        return false;
-    };
-    let ordinal = cuda.cuda_stream().context().ordinal();
-    #[allow(clippy::cast_possible_truncation)]
-    let Ok(device) = result::device::get(ordinal as i32) else {
-        return false;
-    };
-    let (Ok(major), Ok(minor)) = (
-        unsafe {
-            result::device::get_attribute(
-                device,
-                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
-            )
-        },
-        unsafe {
-            result::device::get_attribute(
-                device,
-                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-            )
-        },
-    ) else {
-        return false;
-    };
+fn cuda_supports_static_fp8((major, minor): (i32, i32)) -> bool {
     fp8_support::supports_arch(
         major,
         minor,
@@ -78,8 +49,15 @@ fn cuda_supports_fp8(device: &Device) -> bool {
 #[test]
 fn campaign_cuda_fp8_kv_sm61_device_gate() {
     let device = Device::new_cuda(0).expect("physical SM61 GPU");
+    let cc = device
+        .as_cuda_device()
+        .unwrap()
+        .cuda_stream()
+        .context()
+        .compute_capability()
+        .unwrap();
     assert!(mistralrs_paged_attn::USE_FP8_LEGACY_SM61);
-    assert!(cuda_supports_fp8(&device));
+    assert!(cuda_supports_static_fp8(cc));
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -104,6 +82,21 @@ impl PagedCacheType {
         model_config: &dyn ModelConfigLike,
         device: &Device,
         layer_devices: &[Option<Device>],
+    ) -> std::result::Result<(), String> {
+        self.validate_with_cache_config(act_dtype, model_config, device, layer_devices, None)
+    }
+
+    fn validate_with_cache_config(
+        &self,
+        act_dtype: DType,
+        model_config: &dyn ModelConfigLike,
+        device: &Device,
+        layer_devices: &[Option<Device>],
+        #[cfg_attr(
+            not(all(cuda_unix, feature = "dkr-static-closure-probe")),
+            allow(unused_variables)
+        )]
+        cache_config: Option<&CacheConfig>,
     ) -> std::result::Result<(), String> {
         if *self == Self::Auto {
             return Ok(());
@@ -132,9 +125,29 @@ impl PagedCacheType {
                 .unwrap_or(device);
             if layer_device.is_cuda() {
                 #[cfg(cuda_unix)]
-                if !cuda_supports_fp8(layer_device) {
+                {
+                    let cc = layer_device
+                        .as_cuda_device()
+                        .map_err(|error| error.to_string())?
+                        .cuda_stream()
+                        .context()
+                        .compute_capability()
+                        .map_err(|error| error.to_string())?;
+                    if cuda_supports_static_fp8(cc) {
+                        continue;
+                    }
+                    #[cfg(feature = "dkr-static-closure-probe")]
+                    if cc == (6, 1) {
+                        fp8_support::validate_sm61_catalog_layer(
+                            act_dtype,
+                            model_config,
+                            layer_idx,
+                            cache_config,
+                        )?;
+                        continue;
+                    }
                     return Err(
-                        "FP8 KV cache requires CUDA SM80+ or an explicitly enabled SM61 software FP8 build (cuda-legacy-fp8)"
+                        "FP8 KV cache requires CUDA SM80+ or SM61 with a verified embedded FP8 catalogue or cuda-legacy-fp8"
                             .to_string(),
                     );
                 }
@@ -200,7 +213,13 @@ impl CacheEngine {
     ) -> Result<Self> {
         cache_config
             .cache_type
-            .validate(dtype, model_config, device, &layer_devices)
+            .validate_with_cache_config(
+                dtype,
+                model_config,
+                device,
+                &layer_devices,
+                Some(cache_config),
+            )
             .map_err(candle_core::Error::msg)?;
         let dtype = cache_config.cache_type.to_dtype(dtype);
         let gpu_cache =

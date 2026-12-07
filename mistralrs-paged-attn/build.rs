@@ -100,9 +100,7 @@ fn main() -> Result<()> {
     println!("cargo::rustc-check-cfg=cfg(has_fa3_fp8_paged)");
 
     println!("cargo:rerun-if-changed=build.rs");
-    // No device producer, CUDA toolkit probe, or static archive in this pilot.
-    // FP8 decode is available through DKR but scaled writes/gather are not;
-    // deliberately do not emit has_fp8 (full FP8 cache capability).
+    // has_fp8 describes the static backend; typed FP8 is admitted separately at runtime.
     if cfg!(feature = "dkr-paged-catalog-only") {
         println!("cargo:warning=DKR_PAGED_STATIC_PRODUCER=DISABLED scope=vllm_catalog_only");
         println!("cargo:warning=DKR_STATIC_PRODUCER_DISABLED component=mistralrs-paged-attn mode=catalog-only");

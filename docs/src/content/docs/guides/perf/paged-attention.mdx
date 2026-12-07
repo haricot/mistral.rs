@@ -79,6 +79,8 @@ When the cache runs out, mistral.rs pauses a running request and recomputes it l
 
 `--pa-cache-type f8e4m3` stores the cache in FP8, which takes half the memory of BF16, so the same budget holds twice as many tokens. It's independent of weight quantization: you can combine it with any `--quant` setting. It isn't available for models that use MLA, such as DeepSeek V3.
 
+On SM61, a DKR catalogue-only build can use FP8 with the standard paged layout and a context of up to 32,768 tokens. The active embedded catalogue must contain paired SM61 PTX and CUBIN profiles for the selected activation dtype and the model's paged attention options. The FP8 cache flag uses the same binary as `--pa-cache-type auto`.
+
 ### Multiple models
 
 When [serving several models](/guides/serve/multiple-models/), mistral.rs splits the memory budget between them in proportion to each model's `--max-seqs`. A model's `--kv-cache` must fit inside its share, or loading fails. Only one `--gpu-memory-utilization` value can apply to the whole server. A model with paging off still counts toward the split, but its cache isn't capped by it.

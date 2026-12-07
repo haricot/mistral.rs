@@ -1,18 +1,24 @@
-pub(crate) fn with_legacy_fp8_backend(
+pub(crate) fn with_fp8_backend(
     base: std::sync::Arc<dyn ModelConfigLike + Send + Sync>,
     paged_config: Option<&super::PagedAttentionConfig>,
     device: &candle_core::Device,
 ) -> std::sync::Arc<dyn ModelConfigLike + Send + Sync> {
+    if !device.is_cuda()
+        || !paged_config.is_some_and(|config| config.cache_type == super::PagedCacheType::F8E4M3)
+    {
+        return base;
+    }
+
     #[cfg(all(feature = "cuda", target_family = "unix"))]
     let legacy_sm61 = mistralrs_paged_attn::USE_FP8_LEGACY_SM61;
     #[cfg(not(all(feature = "cuda", target_family = "unix")))]
     let legacy_sm61 = false;
-    let standard = legacy_fp8_requires_standard(
-        legacy_sm61,
-        device.is_cuda(),
-        paged_config.is_some_and(|config| config.cache_type == super::PagedCacheType::F8E4M3),
-    );
-    if standard {
+    #[cfg(all(cuda_unix, feature = "dkr-static-closure-probe"))]
+    let catalogue_sm61 =
+        mistralrs_kernel_runtime::cuda::compute_capability(device).is_ok_and(|cc| cc == 61);
+    #[cfg(not(all(cuda_unix, feature = "dkr-static-closure-probe")))]
+    let catalogue_sm61 = false;
+    if legacy_sm61 || catalogue_sm61 {
         tracing::info!("SM61 software FP8 KV uses the standard paged-attention backend");
         std::sync::Arc::new(AttentionFeaturesConfig {
             base,
@@ -24,28 +30,10 @@ pub(crate) fn with_legacy_fp8_backend(
     }
 }
 
-fn legacy_fp8_requires_standard(legacy_sm61: bool, cuda: bool, fp8_cache: bool) -> bool {
-    legacy_sm61 && cuda && fp8_cache
-}
-
 #[cfg(test)]
 mod campaign_legacy_fp8_backend_tests {
     use super::*;
     use std::sync::Arc;
-
-    #[test]
-    fn campaign_cpu_fp8_kv_backend_selection_is_dtype_and_build_specific() {
-        for legacy in [false, true] {
-            for cuda in [false, true] {
-                for fp8 in [false, true] {
-                    assert_eq!(
-                        legacy_fp8_requires_standard(legacy, cuda, fp8),
-                        legacy && cuda && fp8
-                    );
-                }
-            }
-        }
-    }
 
     struct HndModel;
 
@@ -159,7 +147,7 @@ mod campaign_legacy_fp8_backend_tests {
                     .unwrap();
             assert!(Arc::ptr_eq(
                 &base,
-                &with_legacy_fp8_backend(base.clone(), Some(&paged), &candle_core::Device::Cpu)
+                &with_fp8_backend(base.clone(), Some(&paged), &candle_core::Device::Cpu)
             ));
         }
     }
@@ -191,9 +179,9 @@ mod campaign_legacy_fp8_backend_tests {
         .unwrap();
         assert!(Arc::ptr_eq(
             &base,
-            &with_legacy_fp8_backend(base.clone(), Some(&auto), &device)
+            &with_fp8_backend(base.clone(), Some(&auto), &device)
         ));
-        let metadata = with_legacy_fp8_backend(base, Some(&fp8), &device);
+        let metadata = with_fp8_backend(base, Some(&fp8), &device);
         assert_eq!(
             metadata.attention_backend_kind(),
             AttentionBackendKind::Standard

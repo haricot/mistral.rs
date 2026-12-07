@@ -473,29 +473,34 @@ fn add_cudnn_link_search() {
 }
 
 fn set_git_revision() {
-    let commit = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).ok()
-            } else {
-                None
-            }
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
+    fn git(args: &[&str]) -> Option<String> {
+        let output = std::process::Command::new("git").args(args).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    }
 
+    fn git_path(name: &str) -> Option<std::path::PathBuf> {
+        git(&["rev-parse", "--path-format=absolute", "--git-path", name]).map(Into::into)
+    }
+
+    let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=MISTRALRS_GIT_REVISION={commit}");
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
-        if let Some(ref_path) = head.strip_prefix("ref:") {
-            let ref_path = ref_path.trim();
-            if !ref_path.is_empty() {
-                println!("cargo:rerun-if-changed=.git/{}", ref_path);
+    println!("cargo:rerun-if-changed=build.rs");
+    if let Some(head) = git_path("HEAD").filter(|path| path.is_file()) {
+        println!("cargo:rerun-if-changed={}", head.display());
+    }
+    if let Some(branch) = git(&["symbolic-ref", "--quiet", "HEAD"]) {
+        if let Some(path) = git_path(&branch) {
+            // A packed branch gets a new loose ref when it advances.
+            if let Some(watch) = path.ancestors().find(|p| p.exists()) {
+                println!("cargo:rerun-if-changed={}", watch.display());
             }
+        }
+        if let Some(packed) = git_path("packed-refs").filter(|path| path.is_file()) {
+            println!("cargo:rerun-if-changed={}", packed.display());
         }
     }
 }

@@ -843,4 +843,4 @@ mod tests {
     }
 }
 
-include!("legacy_fp8_backend.rs");
+include!("fp8_backend.rs");

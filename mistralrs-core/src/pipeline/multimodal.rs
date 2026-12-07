@@ -808,7 +808,7 @@ impl Loader for MultimodalLoader {
                 .activation_model_config(&runtime_config)?
                 .attention_features,
         );
-        let model_metadata = crate::paged_attention::with_legacy_fp8_backend(
+        let model_metadata = crate::paged_attention::with_fp8_backend(
             model_metadata,
             paged_attn_config.as_ref(),
             &device,

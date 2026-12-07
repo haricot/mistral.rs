@@ -34,7 +34,7 @@ pub use cache_engine::{CacheConfig, CacheEngine, PagedCacheType};
 use candle_core::{DType, Device};
 #[cfg(feature = "metal")]
 pub(crate) use config::AttentionFeaturesConfig;
-pub(crate) use config::{with_attention_features, with_legacy_fp8_backend};
+pub(crate) use config::{with_attention_features, with_fp8_backend};
 pub use config::{
     CustomAttentionShape, HybridPagedKvCacheConfig, KvCacheLayout, KvCacheTopology,
     ModelConfigLike, ModelConfigMetadata, PrefixPrefillAttentionFeatures,
