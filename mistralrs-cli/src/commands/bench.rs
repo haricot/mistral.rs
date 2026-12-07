@@ -24,6 +24,7 @@ use super::serve::{
 };
 
 #[cfg(feature = "cuda")]
+#[link(name = "cudart")]
 unsafe extern "C" {
     fn cudaProfilerStart() -> i32;
     fn cudaProfilerStop() -> i32;
