@@ -44,6 +44,30 @@ fn qwen_activation_config(architecture: &str) -> serde_json::Value {
 }
 
 #[test]
+fn qwen4_moe_nvfp4_checkpoint_selects_qwen4_loader() -> Result<()> {
+    // Config from primitive-ai/Qwen4-35B-A3B-NVFP4A16-PLE-NVFP4.
+    let json = include_str!("../../../tests/fixtures/qwen4_moe_nvfp4_config.json");
+    AutoMultimodalLoader.get_config_repr(json)?;
+    assert_eq!(
+        MultimodalLoaderType::from_causal_lm_name("Qwen4MoeForConditionalGeneration")?,
+        MultimodalLoaderType::Qwen4Exp
+    );
+    let cfg: Qwen4ExpConfig = serde_json::from_str(json)?;
+    cfg.text_config.validate()?;
+    let ple = cfg.text_config.ple()?.context("expected PLE")?;
+    assert_eq!((ple.layer_idx, ple.head_dim()), (1, 128));
+    let quant = cfg.quantization_config.context("expected quantization")?;
+    assert!(matches!(
+        quant.resolve_checkpoint("model.language_model.layers.0.mlp.experts.0.gate_proj")?,
+        Some(mistralrs_quant::CheckpointLinearSpec::Nvfp4(_))
+    ));
+    assert!(quant
+        .resolve_checkpoint("model.language_model.layers.0.mlp.gate")?
+        .is_none());
+    Ok(())
+}
+
+#[test]
 fn qwen4_exp_topology_uses_the_checkpoint_namespace() -> Result<()> {
     use super::super::ResourceSource;
     use mistralrs_quant::{estimate_isq_weight_bytes, ShardedSafeTensors};

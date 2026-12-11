@@ -453,7 +453,7 @@ multimodal_architectures! {
     Qwen3VLMoE: "qwen3vlmoe" [], ["Qwen3VLMoeForConditionalGeneration"], Qwen3VLMoELoader;
     Qwen3_5: "qwen3_5" [], ["Qwen3_5ForConditionalGeneration"], Qwen3_5Loader;
     Qwen3_5Moe: "qwen3_5moe" [], ["Qwen3_5MoeForConditionalGeneration"], Qwen3_5MoeLoader;
-    Qwen4Exp: "qwen4exp" [], ["Qwen4ExpForConditionalGeneration"], Qwen4ExpLoader;
+    Qwen4Exp: "qwen4exp" ["qwen4_moe"], ["Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration"], Qwen4ExpLoader;
     Voxtral: "voxtral" [], ["VoxtralRealtimeForConditionalGeneration"], VoxtralLoader;
     Gemma4: "gemma4" [], ["Gemma4ForConditionalGeneration", "Gemma4ForCausalLM", "Gemma4UnifiedForConditionalGeneration", "Gemma4UnifiedForCausalLM"], Gemma4Loader;
     MuseGlimmer: "muse_glimmer" ["museglimmer"], ["MuseGlimmerForConditionalGeneration"], MuseGlimmerLoader;
